@@ -91,8 +91,7 @@ impl GgufShardManifest {
         }
 
         match (self.first_layer, self.end_layer_exclusive) {
-            (Some(start), Some(end))
-                if start < end && end <= self.model_layer_count => {}
+            (Some(start), Some(end)) if start < end && end <= self.model_layer_count => {}
             (None, None) if self.includes_non_layer_tensors => {}
             _ => bail!("GGUF shard manifest contains an invalid layer range"),
         }
@@ -349,7 +348,9 @@ fn validate_and_select<'a>(
         if let (Some(start), Some(end)) = (target.first_layer, target.end_layer_exclusive) {
             for index in start..end {
                 for tensor in &layers[index as usize] {
-                    let byte_len = tensor.byte_len.context("missing verified tensor byte length")?;
+                    let byte_len = tensor
+                        .byte_len
+                        .context("missing verified tensor byte length")?;
                     layer_bytes_by_target[target_index] = layer_bytes_by_target[target_index]
                         .checked_add(byte_len)
                         .context("worker layer byte total overflow")?;
@@ -364,7 +365,12 @@ fn validate_and_select<'a>(
         let remainder = target
             .reserved_bytes
             .checked_sub(layer_bytes_by_target[index])
-            .with_context(|| format!("worker {} reservation is smaller than its layer tensors", target.node_id))?;
+            .with_context(|| {
+                format!(
+                    "worker {} reservation is smaller than its layer tensors",
+                    target.node_id
+                )
+            })?;
         if remainder > 0 {
             if remainder != non_layer_bytes || non_layer_owner.replace(index).is_some() {
                 bail!("allocation lease does not assign all non-layer tensors exactly once");
@@ -386,7 +392,11 @@ fn validate_and_select<'a>(
         selected.sort_unstable_by_key(|tensor| tensor.file_offset);
         let selected_bytes = selected.iter().try_fold(0u64, |total, tensor| {
             total
-                .checked_add(tensor.byte_len.context("missing selected tensor byte length")?)
+                .checked_add(
+                    tensor
+                        .byte_len
+                        .context("missing selected tensor byte length")?,
+                )
                 .context("worker selected tensor byte total overflow")
         })?;
         if selected.is_empty() || selected_bytes != target.reserved_bytes {
@@ -428,7 +438,10 @@ fn open_regular_file_no_follow(path: &Path) -> Result<File> {
     let path_metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspecting file {}", path.display()))?;
     if !path_metadata.file_type().is_file() {
-        bail!("refusing non-regular file or symbolic link: {}", path.display());
+        bail!(
+            "refusing non-regular file or symbolic link: {}",
+            path.display()
+        );
     }
 
     let mut options = OpenOptions::new();
@@ -633,11 +646,7 @@ fn write_shard_temp(
         if descriptor_position > data_offset {
             bail!("generated GGUF descriptors exceed their aligned data offset");
         }
-        write_zeros(
-            &mut output,
-            &mut hasher,
-            data_offset - descriptor_position,
-        )?;
+        write_zeros(&mut output, &mut hasher, data_offset - descriptor_position)?;
 
         let mut tensor_records = Vec::with_capacity(selection.tensors.len());
         for (tensor, relative_offset) in selection.tensors.iter().zip(relative_offsets) {
@@ -682,12 +691,8 @@ fn write_shard_temp(
 
         output.seek(SeekFrom::Start(0))?;
         let mut verify_reader = BufReader::new(output);
-        let verified = gguf::parse_reader(
-            &mut verify_reader,
-            shard_bytes,
-            final_name.clone(),
-        )
-        .context("validating generated GGUF shard")?;
+        let verified = gguf::parse_reader(&mut verify_reader, shard_bytes, final_name.clone())
+            .context("validating generated GGUF shard")?;
         if verified.tensors.len() != selection.tensors.len()
             || verified.metadata_count != model.metadata_count
             || verified.alignment != model.alignment
@@ -910,7 +915,10 @@ pub fn create_shards(
                     let _ = fs::remove_file(&shard.temporary_path);
                 }
                 return Err(error).with_context(|| {
-                    format!("building GGUF shard for worker {}", selection.target.node_id)
+                    format!(
+                        "building GGUF shard for worker {}",
+                        selection.target.node_id
+                    )
                 });
             }
         }
@@ -1116,8 +1124,17 @@ mod tests {
             let shard = parse_file(&artifact.shard_path);
             assert_eq!(shard.tensor_count, artifact.manifest.tensor_count);
             assert_eq!(
-                shard.tensors.iter().map(|tensor| tensor.name.as_str()).collect::<Vec<_>>(),
-                artifact.manifest.tensor_records.iter().map(|tensor| tensor.name.as_str()).collect::<Vec<_>>()
+                shard
+                    .tensors
+                    .iter()
+                    .map(|tensor| tensor.name.as_str())
+                    .collect::<Vec<_>>(),
+                artifact
+                    .manifest
+                    .tensor_records
+                    .iter()
+                    .map(|tensor| tensor.name.as_str())
+                    .collect::<Vec<_>>()
             );
 
             let shard_bytes = fs::read(&artifact.shard_path).unwrap();
@@ -1126,7 +1143,9 @@ mod tests {
                 source_metadata
             );
             for tensor in &shard.tensors {
-                let expected = artifact.manifest.tensor_records
+                let expected = artifact
+                    .manifest
+                    .tensor_records
                     .iter()
                     .find(|record| record.name == tensor.name)
                     .unwrap();
@@ -1166,8 +1185,8 @@ mod tests {
         let bytes = fixture();
         fs::write(&model_path, &bytes).unwrap();
 
-        let error = create_shards(&model_path, &lease("0".repeat(64)), &output_dir, None)
-            .unwrap_err();
+        let error =
+            create_shards(&model_path, &lease("0".repeat(64)), &output_dir, None).unwrap_err();
         assert!(error.to_string().contains("SHA-256"));
         assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
 
