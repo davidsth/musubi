@@ -343,6 +343,31 @@ When opening the coordinator's source model or rechecking an existing content-ad
 
 **Current scope:** this increment copies the complete GGUF file to each selected worker; it does not yet build layer-only shards, load the model, reserve physical RAM, or run inference. Workers process one staging upload at a time to bound disk writers. TCP provides an ordered stream with transport-level flow control and backpressure; the small UDP manager/lease messages remain a separate control plane.
 
+## Selective GGUF layer-shard generation v0.21
+
+The `shard-gguf` command builds one separate, structurally valid GGUF container per worker from the exact model and allocation lease. It copies the original metadata block byte-for-byte (including tokenizer arrays and metadata the inspector does not decode), rebuilds each selected tensor descriptor with a shard-local offset, and copies only the tensors assigned to that worker.
+
+Generate all shard files locally after creating a fresh allocation lease:
+
+    cargo run --release -- shard-gguf \\
+      --lease model-lease.json \\
+      --model ./aitp-models/model.gguf \\
+      --output-dir ./aitp-shards
+
+To generate only one assigned worker artifact while still validating the complete layer assignment:
+
+    cargo run --release -- shard-gguf \\
+      --lease model-lease.json \\
+      --model ./aitp-models/model.gguf \\
+      --output-dir ./aitp-shards \\
+      --node-id <worker-uuid>
+
+Each worker receives an `aitp-shard-<lease>-<node>.gguf` file and a JSON sidecar manifest. The manifest binds the shard to the original model filename, SHA-256 and byte count, allocation lease, coordinator identity, worker process session, assigned layer interval, exact tensor names/types/shapes, source byte offsets, shard-relative offsets, shard byte count and shard SHA-256.
+
+Generation is offline and does not contact workers. It requires an unexpired lease and validates that layer ranges cover every model layer exactly once, tensor storage sizes are known, each reservation equals the exact bytes assigned to that worker, and non-layer tensors are assigned exactly once. It hashes the source through one no-follow file handle before and after copying. Shards are streamed with a 1 MiB buffer, re-parsed with the GGUF reader before publication, and published without overwriting conflicting files. Existing matching files/manifests are safe to reuse on a retry.
+
+**Important runtime limitation:** a shard preserves the full source metadata, but contains only a subset of the model tensors. It is not a complete standalone model and stock llama.cpp should not be expected to load it as an ordinary GGUF model. This milestone creates a transport artifact for a future AITP runtime adapter; it does not stage shards over the network, load weights, reserve physical memory, or execute inference. A partial set of fully verified artifacts may remain on disk if publication fails after an earlier shard was committed; rerunning with the same lease is idempotent for matching outputs.
+
 ## Security
 
 The manager's UDP registration and heartbeat messages, allocation-lease prepare/release/status requests and replies, tensor offers, authenticated tensor payload datagrams, and TCP model-stage requests/receipts use HMAC-SHA256 with the shared environment-provided key; this provides integrity/authentication but not confidentiality. Discovery announcements and the legacy generic send/receive path remain unauthenticated metadata/compatibility paths. The HTTP dashboard is read-only but has no authentication or TLS; keep its default localhost bind unless using a trusted isolated LAN. The receiver enforces a 1 GiB per-tensor ceiling and writes to bounded temporary files. Do not expose these services to the public internet.
