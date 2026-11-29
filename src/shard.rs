@@ -563,16 +563,11 @@ fn write_shard_temp(
     let temporary_path = output_dir.join(format!(".aitp-shard-{}.tmp", Uuid::new_v4()));
     // Use full UUIDs: independently generated node IDs commonly share the
     // same leading bytes, so prefixes are not a safe artifact identity.
-    let final_name = format!(
-        "aitp-shard-{}-{}.gguf",
-        record.lease_id,
-        target.node_id
-    );
+    let final_name = format!("aitp-shard-{}-{}.gguf", record.lease_id, target.node_id);
     let final_path = output_dir.join(&final_name);
     let manifest_path = output_dir.join(format!(
         "aitp-shard-{}-{}.json",
-        record.lease_id,
-        target.node_id
+        record.lease_id, target.node_id
     ));
 
     let mut output = OpenOptions::new()
@@ -1207,9 +1202,7 @@ mod tests {
         record.targets[0].reserved_bytes += 1;
 
         let error = create_shards(&model_path, &record, &output_dir, None).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("non-layer tensors exactly once"));
+        assert!(error.to_string().contains("non-layer tensors exactly once"));
         assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
 
         let _ = fs::remove_dir_all(root);
