@@ -5,7 +5,8 @@
 - Added an offline shard writer that preserves the source metadata block byte-for-byte, rebuilds aligned tensor descriptors, and copies only tensors assigned by each worker's contiguous layer range.
 - Validates the complete unexpired allocation lease, exact tensor-byte accounting, full layer coverage, worker/session identities, and single ownership of non-layer tensors before generating any shard.
 - Streams source ranges with a fixed 1 MiB buffer, hashes the source before and after generation through one no-follow handle, reparses each generated container, and records source/shard digests and tensor provenance in a per-worker manifest.
-- Adds `shard-gguf` and tests for structurally valid output, raw metadata preservation (including opaque tokenizer bytes), exact tensor payload bytes, digest mismatch, reservation mismatch, node filtering, and symlink rejection.
+- Adds `shard-gguf` and tests for structurally valid output, raw metadata preservation (including opaque tokenizer bytes), exact tensor payload bytes, digest mismatch, reservation mismatch, node filtering, symlink rejection, and idempotent retry of existing artifacts/manifests.
+- Re-checks lease expiry before publication and reuses a matching existing manifest without treating its original generation timestamp as a conflict.
 - Shards are partial GGUF containers for a future runtime adapter, not complete models for stock llama.cpp. No network staging, inference execution, or data-plane/control-plane wire changes are included.
 
 ## v0.20.0 — Add bounded parallel GGUF staging
