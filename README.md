@@ -321,7 +321,7 @@ After creating and reserving a placement:
 
 The coordinator must be the node identity that created the lease, and the source model's basename, file length, and SHA-256 must match the saved record. The command stages to every target in the lease. To retry or inspect one worker only:
 
-    cargo run --release -- stage-model --lease model-lease.json --model ./aitp-models/model.gguf --node-id <worker-uuid>
+    cargo run --release -- stage-model --lease model-lease.json --model ./aitp-models/model.gguf --node-id WORKER_UUID
 
 For a worker using a non-default TCP port, pass the same port to the coordinator:
 
@@ -353,7 +353,7 @@ Generate all shard files locally after creating a fresh allocation lease:
 
 To generate only one assigned worker artifact while still validating the complete layer assignment:
 
-    cargo run --release -- shard-gguf --lease model-lease.json --model ./aitp-models/model.gguf --output-dir ./aitp-shards --node-id <worker-uuid>
+    cargo run --release -- shard-gguf --lease model-lease.json --model ./aitp-models/model.gguf --output-dir ./aitp-shards --node-id WORKER_UUID
 
 The output directory receives one `aitp-shard-<lease>-<node>.gguf` file and matching JSON sidecar per selected worker. The filename uses the full lease and worker UUIDs. The manifest binds the shard to the original model filename, SHA-256 and byte count, allocation lease, coordinator identity, worker process session, assigned layer interval, exact tensor names/types/shapes, source byte offsets, shard-relative offsets, shard byte count and shard SHA-256.
 
