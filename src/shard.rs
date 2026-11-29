@@ -79,6 +79,8 @@ impl GgufShardManifest {
             || !is_safe_basename(&self.shard_file)
             || self.source_model_bytes == 0
             || self.shard_bytes == 0
+            || self.generated_at_unix == 0
+            || self.generated_at_unix > self.lease_expires_at_unix
             || self.tensor_count == 0
             || self.tensor_count != self.tensor_records.len() as u64
             || self.model_layer_count == 0
@@ -794,7 +796,43 @@ fn publish_shard(pending: &PendingShard) -> Result<()> {
     }
 }
 
-fn publish_manifest(pending: &PendingShard, encoded: &[u8]) -> Result<()> {
+
+fn read_existing_manifest(path: &Path) -> Result<GgufShardManifest> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("inspecting shard manifest {}", path.display()))?;
+    if !metadata.file_type().is_file()
+        || metadata.len() == 0
+        || metadata.len() > MAX_SHARD_MANIFEST_BYTES as u64
+    {
+        bail!("existing shard manifest is not a bounded regular file");
+    }
+
+    let mut file = open_regular_file_no_follow(path)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take((MAX_SHARD_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_SHARD_MANIFEST_BYTES {
+        bail!("existing shard manifest exceeds its size limit");
+    }
+    let manifest: GgufShardManifest =
+        serde_json::from_slice(&bytes).context("decoding existing GGUF shard manifest")?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+fn manifests_match_for_retry(
+    existing: &GgufShardManifest,
+    expected: &GgufShardManifest,
+) -> bool {
+    let mut normalized = existing.clone();
+    normalized.generated_at_unix = expected.generated_at_unix;
+    normalized == expected.clone()
+}
+
+fn publish_manifest(
+    pending: &PendingShard,
+    encoded: &[u8],
+) -> Result<GgufShardManifest> {
     if encoded.len() > MAX_SHARD_MANIFEST_BYTES {
         bail!("GGUF shard manifest exceeds its size limit");
     }
@@ -811,37 +849,30 @@ fn publish_manifest(pending: &PendingShard, encoded: &[u8]) -> Result<()> {
     }
     drop(file);
 
-    if let Ok(metadata) = fs::symlink_metadata(&pending.manifest_path) {
-        if !metadata.file_type().is_file() || metadata.len() > MAX_SHARD_MANIFEST_BYTES as u64 {
-            let _ = fs::remove_file(&temporary_path);
-            bail!("existing shard manifest is not a bounded regular file");
-        }
-        let mut existing = open_regular_file_no_follow(&pending.manifest_path)?;
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        existing
-            .take((MAX_SHARD_MANIFEST_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
+    if fs::symlink_metadata(&pending.manifest_path).is_ok() {
+        let existing = read_existing_manifest(&pending.manifest_path);
         let _ = fs::remove_file(&temporary_path);
-        if bytes != encoded {
+        let existing = existing?;
+        if !manifests_match_for_retry(&existing, &pending.manifest) {
             bail!("existing shard manifest conflicts with the generated manifest");
         }
-        return Ok(());
+        return Ok(existing);
     }
 
     match fs::hard_link(&temporary_path, &pending.manifest_path) {
-        Ok(()) => fs::remove_file(&temporary_path)
-            .context("removing published shard-manifest temporary file"),
+        Ok(()) => {
+            fs::remove_file(&temporary_path)
+                .context("removing published shard-manifest temporary file")?;
+            Ok(pending.manifest.clone())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let mut existing = open_regular_file_no_follow(&pending.manifest_path)?;
-            let mut bytes = Vec::new();
-            existing
-                .take((MAX_SHARD_MANIFEST_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)?;
+            let existing = read_existing_manifest(&pending.manifest_path);
             let _ = fs::remove_file(&temporary_path);
-            if bytes != encoded {
+            let existing = existing?;
+            if !manifests_match_for_retry(&existing, &pending.manifest) {
                 bail!("racing shard manifest conflicts with the generated manifest");
             }
-            Ok(())
+            Ok(existing)
         }
         Err(error) => {
             let _ = fs::remove_file(&temporary_path);
@@ -937,10 +968,26 @@ pub fn create_shards(
         bail!("source GGUF changed while shards were generated; no shard was published");
     }
 
-    let encoded_manifests: Vec<Vec<u8>> = pending
+    if record.expires_at_unix <= unix_now()? {
+        for shard in &pending {
+            let _ = fs::remove_file(&shard.temporary_path);
+        }
+        bail!("allocation lease expired while GGUF shards were being generated");
+    }
+
+    let encoded_manifests: Vec<Vec<u8>> = match pending
         .iter()
         .map(|shard| serde_json::to_vec_pretty(&shard.manifest).context("encoding shard manifest"))
-        .collect::<Result<_>>()?;
+        .collect::<Result<_>>()
+    {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            for shard in &pending {
+                let _ = fs::remove_file(&shard.temporary_path);
+            }
+            return Err(error);
+        }
+    };
     if encoded_manifests
         .iter()
         .any(|encoded| encoded.len() > MAX_SHARD_MANIFEST_BYTES)
@@ -953,10 +1000,23 @@ pub fn create_shards(
 
     let mut artifacts = Vec::with_capacity(pending.len());
     for (shard, encoded) in pending.iter().zip(&encoded_manifests) {
-        publish_shard(shard)?;
-        publish_manifest(shard, encoded)?;
+        if let Err(error) = publish_shard(shard) {
+            for cleanup in &pending {
+                let _ = fs::remove_file(&cleanup.temporary_path);
+            }
+            return Err(error);
+        }
+        let manifest = match publish_manifest(shard, encoded) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                for cleanup in &pending {
+                    let _ = fs::remove_file(&cleanup.temporary_path);
+                }
+                return Err(error);
+            }
+        };
         artifacts.push(GgufShardArtifact {
-            manifest: shard.manifest.clone(),
+            manifest,
             shard_path: shard.final_path.clone(),
             manifest_path: shard.manifest_path.clone(),
         });
@@ -1169,6 +1229,17 @@ mod tests {
                 && !artifact.manifest.includes_non_layer_tensors
                 && artifact.manifest.tensor_count == 1
         }));
+
+        // Repeating the same lease is safe: content-addressed outputs are
+        // checked and existing sidecars are compared without their generation time.
+        let repeated = create_shards(&model_path, &record, &output_dir, None).unwrap();
+        assert_eq!(repeated.len(), artifacts.len());
+        for (first, second) in artifacts.iter().zip(&repeated) {
+            assert_eq!(first.shard_path, second.shard_path);
+            assert_eq!(first.manifest.shard_sha256, second.manifest.shard_sha256);
+            assert_eq!(first.manifest, second.manifest);
+        }
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 4);
 
         let _ = fs::remove_dir_all(root);
     }
