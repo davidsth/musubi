@@ -349,20 +349,13 @@ The `shard-gguf` command builds one separate, structurally valid GGUF container 
 
 Generate all shard files locally after creating a fresh allocation lease:
 
-    cargo run --release -- shard-gguf \\
-      --lease model-lease.json \\
-      --model ./aitp-models/model.gguf \\
-      --output-dir ./aitp-shards
+    cargo run --release -- shard-gguf --lease model-lease.json --model ./aitp-models/model.gguf --output-dir ./aitp-shards
 
 To generate only one assigned worker artifact while still validating the complete layer assignment:
 
-    cargo run --release -- shard-gguf \\
-      --lease model-lease.json \\
-      --model ./aitp-models/model.gguf \\
-      --output-dir ./aitp-shards \\
-      --node-id <worker-uuid>
+    cargo run --release -- shard-gguf --lease model-lease.json --model ./aitp-models/model.gguf --output-dir ./aitp-shards --node-id <worker-uuid>
 
-Each worker receives an `aitp-shard-<lease>-<node>.gguf` file and a JSON sidecar manifest. The manifest binds the shard to the original model filename, SHA-256 and byte count, allocation lease, coordinator identity, worker process session, assigned layer interval, exact tensor names/types/shapes, source byte offsets, shard-relative offsets, shard byte count and shard SHA-256.
+The output directory receives one `aitp-shard-<lease>-<node>.gguf` file and matching JSON sidecar per selected worker. The filename uses the full lease and worker UUIDs. The manifest binds the shard to the original model filename, SHA-256 and byte count, allocation lease, coordinator identity, worker process session, assigned layer interval, exact tensor names/types/shapes, source byte offsets, shard-relative offsets, shard byte count and shard SHA-256.
 
 Generation is offline and does not contact workers. It requires an unexpired lease and validates that layer ranges cover every model layer exactly once, tensor storage sizes are known, each reservation equals the exact bytes assigned to that worker, and non-layer tensors are assigned exactly once. It hashes the source through one no-follow file handle before and after copying. Shards are streamed with a 1 MiB buffer, re-parsed with the GGUF reader before publication, and published without overwriting conflicting files. Existing matching files/manifests are safe to reuse on a retry.
 
