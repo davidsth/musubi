@@ -6,6 +6,7 @@ mod gguf;
 mod hardware;
 mod model_stage;
 mod planner;
+mod shard;
 mod protocol;
 mod runtime;
 mod storage;
@@ -224,6 +225,22 @@ enum Command {
         #[arg(long, default_value_t = model_stage::DEFAULT_STAGE_PARALLELISM)]
         parallelism: usize,
     },
+    /// Generate valid GGUF containers containing each worker's assigned layer tensors.
+    /// These are partial artifacts and are not standalone models for stock llama.cpp.
+    ShardGguf {
+        /// Saved allocation lease produced by reserve-plan.
+        #[arg(long)]
+        lease: PathBuf,
+        /// Exact source GGUF model named by the lease.
+        #[arg(long)]
+        model: PathBuf,
+        /// Directory for generated shard files and JSON manifests.
+        #[arg(long, default_value = "aitp-shards")]
+        output_dir: PathBuf,
+        /// Optional worker UUID; the complete lease is validated before filtering.
+        #[arg(long)]
+        node_id: Option<String>,
+    },
     /// Run a cluster manager that authenticates node registrations and heartbeats.
     Manager {
         #[arg(long, default_value = "0.0.0.0:9002")]
@@ -305,6 +322,12 @@ async fn main() -> Result<()> {
             stage_port,
             parallelism,
         } => stage_model(lease, model, node_id, stage_port, parallelism).await,
+        Command::ShardGguf {
+            lease,
+            model,
+            output_dir,
+            node_id,
+        } => shard_gguf(lease, model, output_dir, node_id).await,
         Command::Manager {
             bind,
             timeout_ms,
@@ -899,6 +922,42 @@ async fn lease_status(lease_path: PathBuf) -> Result<()> {
     println!(
         "Lease status summary: {active} active, {inactive} inactive or mismatched, {unreachable} unreachable."
     );
+    Ok(())
+}
+
+async fn shard_gguf(
+    lease_path: PathBuf,
+    model_path: PathBuf,
+    output_dir: PathBuf,
+    node_filter: Option<String>,
+) -> Result<()> {
+    let record = allocation::load_lease_record(&lease_path)?;
+    let artifacts = tokio::task::spawn_blocking(move || {
+        shard::create_shards(
+            &model_path,
+            &record,
+            &output_dir,
+            node_filter.as_deref(),
+        )
+    })
+    .await
+    .context("joining GGUF shard-generation task")??;
+
+    println!("Generated {} lease-bound GGUF shard(s):", artifacts.len());
+    for artifact in artifacts {
+        println!(
+            "- node {} | layers {:?}..{:?} | {} tensor(s) | {:.2} MiB | {}",
+            artifact.manifest.node_id,
+            artifact.manifest.first_layer,
+            artifact.manifest.end_layer_exclusive,
+            artifact.manifest.tensor_count,
+            artifact.manifest.shard_bytes as f64 / 1024.0_f64.powi(2),
+            artifact.shard_path.display()
+        );
+        println!("  SHA-256: {}", artifact.manifest.shard_sha256);
+        println!("  Manifest: {}", artifact.manifest_path.display());
+    }
+    println!("These are partial GGUF containers, not standalone llama.cpp models.");
     Ok(())
 }
 
