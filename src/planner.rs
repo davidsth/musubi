@@ -544,6 +544,7 @@ mod tests {
             version: 3,
             alignment: 32,
             data_offset: 0,
+            metadata_end: 0,
             architecture: Some("llama".into()),
             model_name: None,
             model_basename: None,
