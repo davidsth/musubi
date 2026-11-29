@@ -796,7 +796,6 @@ fn publish_shard(pending: &PendingShard) -> Result<()> {
     }
 }
 
-
 fn read_existing_manifest(path: &Path) -> Result<GgufShardManifest> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspecting shard manifest {}", path.display()))?;
@@ -820,19 +819,13 @@ fn read_existing_manifest(path: &Path) -> Result<GgufShardManifest> {
     Ok(manifest)
 }
 
-fn manifests_match_for_retry(
-    existing: &GgufShardManifest,
-    expected: &GgufShardManifest,
-) -> bool {
+fn manifests_match_for_retry(existing: &GgufShardManifest, expected: &GgufShardManifest) -> bool {
     let mut normalized = existing.clone();
     normalized.generated_at_unix = expected.generated_at_unix;
     normalized == expected.clone()
 }
 
-fn publish_manifest(
-    pending: &PendingShard,
-    encoded: &[u8],
-) -> Result<GgufShardManifest> {
+fn publish_manifest(pending: &PendingShard, encoded: &[u8]) -> Result<GgufShardManifest> {
     if encoded.len() > MAX_SHARD_MANIFEST_BYTES {
         bail!("GGUF shard manifest exceeds its size limit");
     }
