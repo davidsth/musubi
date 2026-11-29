@@ -6,9 +6,9 @@ mod gguf;
 mod hardware;
 mod model_stage;
 mod planner;
-mod shard;
 mod protocol;
 mod runtime;
+mod shard;
 mod storage;
 mod tensor;
 mod tensor_transfer;
@@ -933,12 +933,7 @@ async fn shard_gguf(
 ) -> Result<()> {
     let record = allocation::load_lease_record(&lease_path)?;
     let artifacts = tokio::task::spawn_blocking(move || {
-        shard::create_shards(
-            &model_path,
-            &record,
-            &output_dir,
-            node_filter.as_deref(),
-        )
+        shard::create_shards(&model_path, &record, &output_dir, node_filter.as_deref())
     })
     .await
     .context("joining GGUF shard-generation task")??;
