@@ -819,7 +819,6 @@ fn read_existing_manifest(path: &Path) -> Result<GgufShardManifest> {
     Ok(manifest)
 }
 
-
 /// Verify a generated shard against its sidecar manifest and the exact saved allocation lease.
 ///
 /// This is a local preflight check. It does not transfer or execute the artifact.
@@ -922,7 +921,10 @@ pub fn verify_shard_artifact(
                     bail!("shard without a layer assignment contains a transformer tensor");
                 };
                 if index < start || index >= end {
-                    bail!("shard contains tensor '{}' outside its assigned layer range", tensor.name);
+                    bail!(
+                        "shard contains tensor '{}' outside its assigned layer range",
+                        tensor.name
+                    );
                 }
                 layer_tensor_count += 1;
             }
@@ -1512,7 +1514,11 @@ mod tests {
 
         let mut manifest = read_existing_manifest(&artifact.manifest_path).unwrap();
         manifest.tensor_records[0].name = "forged.tensor".into();
-        fs::write(&artifact.manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        fs::write(
+            &artifact.manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
         let error = verify_shard_artifact(&artifact.manifest_path, &record).unwrap_err();
         assert!(error.to_string().contains("does not match its manifest"));
 
@@ -1569,10 +1575,13 @@ mod tests {
         let mut manifest = artifact.manifest.clone();
         manifest.shard_file = link_name.into();
         let linked_manifest = output_dir.join("linked-shard.json");
-        fs::write(&linked_manifest, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        fs::write(
+            &linked_manifest,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
 
         assert!(verify_shard_artifact(&linked_manifest, &record).is_err());
         let _ = fs::remove_dir_all(root);
     }
-
 }

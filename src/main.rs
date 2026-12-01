@@ -966,14 +966,12 @@ async fn shard_gguf(
     Ok(())
 }
 
-
 async fn verify_shard(lease_path: PathBuf, manifest_path: PathBuf) -> Result<()> {
     let record = allocation::load_lease_record(&lease_path)?;
-    let artifact = tokio::task::spawn_blocking(move || {
-        shard::verify_shard_artifact(&manifest_path, &record)
-    })
-    .await
-    .context("joining GGUF shard-verification task")??;
+    let artifact =
+        tokio::task::spawn_blocking(move || shard::verify_shard_artifact(&manifest_path, &record))
+            .await
+            .context("joining GGUF shard-verification task")??;
 
     println!(
         "Verified GGUF shard for worker {} | layers {:?}..{:?} | {} tensor(s) | {:.2} MiB",
