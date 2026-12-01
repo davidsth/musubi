@@ -1513,7 +1513,7 @@ mod tests {
         let artifact = &artifacts[0];
 
         let mut manifest = read_existing_manifest(&artifact.manifest_path).unwrap();
-        manifest.tensor_records[0].name = "forged.tensor".into();
+        manifest.tensor_records[0].name = "blk.0.attn_q.bias".into();
         fs::write(
             &artifact.manifest_path,
             serde_json::to_vec_pretty(&manifest).unwrap(),
