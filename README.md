@@ -361,6 +361,18 @@ Generation is offline and does not contact workers. It requires an unexpired lea
 
 **Important runtime limitation:** a shard preserves the full source metadata, but contains only a subset of the model tensors. It is not a complete standalone model and stock llama.cpp should not be expected to load it as an ordinary GGUF model. This milestone creates a transport artifact for a future AITP runtime adapter; it does not stage shards over the network, load weights, reserve physical memory, or execute inference. A partial set of fully verified artifacts may remain on disk if publication fails after an earlier shard was committed; rerunning with the same lease is idempotent for matching outputs.
 
+## GGUF shard verification v0.22
+
+Before transferring a generated partial GGUF artifact, verify it against the saved allocation lease:
+
+    cargo run --release -- verify-shard --lease model-lease.json --manifest ./aitp-shards/aitp-shard-LEASE_UUID-WORKER_UUID.json
+
+The command rejects expired leases and verifies that the manifest names an assigned worker with the recorded process session and exact layer range. It also revalidates the lease's complete, non-overlapping layer partition; checks that every shard tensor belongs to the assigned range (and that non-layer tensors agree with the manifest flag); and requires the tensor-byte sum to equal the worker's logical reservation.
+
+The verifier opens the shard without following symbolic links or Windows reparse points, checks its byte length and SHA-256, reparses the GGUF header/metadata/tensor table, and compares each tensor's name, GGML type, dimensions, shard-relative offset, and storage length with the manifest. Hashing is repeated through the same opened file handle after parsing to detect content changes during verification.
+
+Run the command once for each generated shard. It is a local preflight check only: it does not contact the worker, renew the lease, transfer the artifact, or load tensors into an inference runtime. A successful result means the local GGUF container and sidecar agree with the saved lease; it does not prove that the worker has received or can execute the shard.
+
 ## Security
 
 The manager's UDP registration and heartbeat messages, allocation-lease prepare/release/status requests and replies, tensor offers, authenticated tensor payload datagrams, and TCP model-stage requests/receipts use HMAC-SHA256 with the shared environment-provided key; this provides integrity/authentication but not confidentiality. Discovery announcements and the legacy generic send/receive path remain unauthenticated metadata/compatibility paths. The HTTP dashboard is read-only but has no authentication or TLS; keep its default localhost bind unless using a trusted isolated LAN. The receiver enforces a 1 GiB per-tensor ceiling and writes to bounded temporary files. Do not expose these services to the public internet.

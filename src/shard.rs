@@ -819,6 +819,190 @@ fn read_existing_manifest(path: &Path) -> Result<GgufShardManifest> {
     Ok(manifest)
 }
 
+
+/// Verify a generated shard against its sidecar manifest and the exact saved allocation lease.
+///
+/// This is a local preflight check. It does not transfer or execute the artifact.
+pub fn verify_shard_artifact(
+    manifest_path: &Path,
+    record: &AllocationLeaseRecord,
+) -> Result<GgufShardArtifact> {
+    crate::allocation::validate_lease_record(record)
+        .context("validating allocation lease for shard verification")?;
+    if record.expires_at_unix <= unix_now()? {
+        bail!("allocation lease has expired; create a fresh lease before verifying this shard");
+    }
+
+    let directory = manifest_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory_metadata = fs::symlink_metadata(directory)
+        .with_context(|| format!("inspecting shard directory {}", directory.display()))?;
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        bail!("shard directory must be a real directory, not a symbolic link");
+    }
+
+    let manifest = read_existing_manifest(manifest_path)?;
+    manifest.validate()?;
+    if manifest.lease_id != record.lease_id
+        || manifest.coordinator_node_id != record.coordinator_node_id
+        || manifest.source_model_filename != record.model_filename
+        || manifest.source_model_sha256 != record.model_sha256
+        || manifest.lease_expires_at_unix != record.expires_at_unix
+        || manifest.generated_at_unix < record.created_at_unix
+        || manifest.generated_at_unix > unix_now()?
+    {
+        bail!("GGUF shard manifest does not match the saved allocation lease");
+    }
+
+    // Revalidate the entire layer partition from the lease. Verifying one
+    // worker must not let a malformed or partial lease hide another gap.
+    if record.targets.is_empty() || record.targets.len() > MAX_SHARD_TARGETS {
+        bail!("allocation lease contains an invalid number of shard targets");
+    }
+    let mut node_ids = HashSet::with_capacity(record.targets.len());
+    let mut ranges = Vec::with_capacity(record.targets.len());
+    for (index, target) in record.targets.iter().enumerate() {
+        if !valid_uuid(&target.node_id)
+            || !valid_uuid(&target.node_session_id)
+            || !node_ids.insert(target.node_id.as_str())
+        {
+            bail!("allocation lease contains an invalid or duplicate shard target");
+        }
+        match (target.first_layer, target.end_layer_exclusive) {
+            (Some(start), Some(end)) if start < end && end <= manifest.model_layer_count => {
+                ranges.push((start, end, index));
+            }
+            (None, None) => {}
+            _ => bail!("allocation lease contains an invalid worker layer range"),
+        }
+    }
+    ranges.sort_unstable_by_key(|range| range.0);
+    let mut next_layer = 0u64;
+    for (start, end, _) in ranges {
+        if start != next_layer {
+            bail!("allocation lease has overlapping or missing transformer layer ranges");
+        }
+        next_layer = end;
+    }
+    if next_layer != manifest.model_layer_count {
+        bail!("allocation lease does not assign every transformer layer");
+    }
+
+    let target = record
+        .targets
+        .iter()
+        .find(|target| target.node_id == manifest.node_id)
+        .context("shard manifest names a worker that is not assigned by this lease")?;
+    if target.node_session_id != manifest.node_session_id
+        || target.first_layer != manifest.first_layer
+        || target.end_layer_exclusive != manifest.end_layer_exclusive
+    {
+        bail!("GGUF shard manifest worker session or layer range does not match the lease");
+    }
+
+    // Check that the shard's tensor inventory agrees with the worker's assigned
+    // layer interval, non-layer flag, and exact logical byte reservation.
+    let (layer_start, layer_end) = match (manifest.first_layer, manifest.end_layer_exclusive) {
+        (Some(start), Some(end)) => (Some(start as usize), Some(end as usize)),
+        (None, None) => (None, None),
+        _ => bail!("GGUF shard manifest contains an invalid layer range"),
+    };
+    let mut tensor_bytes = 0u64;
+    let mut layer_tensor_count = 0usize;
+    let mut has_non_layer_tensors = false;
+    for tensor in &manifest.tensor_records {
+        tensor_bytes = tensor_bytes
+            .checked_add(tensor.byte_len)
+            .context("GGUF shard tensor byte total overflow")?;
+        match parse_block_layer(&tensor.name)? {
+            Some(index) => {
+                let (Some(start), Some(end)) = (layer_start, layer_end) else {
+                    bail!("shard without a layer assignment contains a transformer tensor");
+                };
+                if index < start || index >= end {
+                    bail!("shard contains tensor '{}' outside its assigned layer range", tensor.name);
+                }
+                layer_tensor_count += 1;
+            }
+            None => has_non_layer_tensors = true,
+        }
+    }
+    if tensor_bytes != target.reserved_bytes
+        || has_non_layer_tensors != manifest.includes_non_layer_tensors
+        || (layer_start.is_some() && layer_tensor_count == 0)
+        || (layer_start.is_none() && !has_non_layer_tensors)
+    {
+        bail!("GGUF shard tensor inventory does not match its worker reservation and layer assignment");
+    }
+
+    if !manifest.shard_file.to_ascii_lowercase().ends_with(".gguf") {
+        bail!("GGUF shard manifest must reference a .gguf artifact");
+    }
+    let shard_path = directory.join(&manifest.shard_file);
+    let mut shard_file = open_regular_file_no_follow(&shard_path)
+        .with_context(|| format!("opening shard artifact {}", shard_path.display()))?;
+    let metadata = shard_file.metadata()?;
+    if metadata.len() != manifest.shard_bytes {
+        bail!("GGUF shard byte length does not match its manifest");
+    }
+    let digest_before = hash_open_file(&mut shard_file, manifest.shard_bytes)?;
+    if digest_before != manifest.shard_sha256 {
+        bail!("GGUF shard SHA-256 does not match its manifest");
+    }
+
+    // Parse and hash through the same opened file handle, so replacing the path
+    // after the initial no-follow open cannot change the object being verified.
+    let mut reader = BufReader::new(shard_file);
+    let summary = gguf::parse_reader(
+        &mut reader,
+        manifest.shard_bytes,
+        manifest.shard_file.clone(),
+    )
+    .context("parsing staged GGUF shard")?;
+    let mut shard_file = reader.into_inner();
+    let digest_after = hash_open_file(&mut shard_file, manifest.shard_bytes)?;
+    if digest_after != digest_before {
+        bail!("GGUF shard changed while its structure was being verified");
+    }
+
+    if summary.file_bytes != manifest.shard_bytes
+        || summary.version != manifest.gguf_version
+        || summary.alignment != manifest.alignment
+        || summary.architecture != manifest.architecture
+        || summary.layer_count != Some(manifest.model_layer_count)
+        || summary.tensor_count != manifest.tensor_count
+        || summary.tensors.len() != manifest.tensor_records.len()
+    {
+        bail!("GGUF shard container metadata does not match its manifest");
+    }
+
+    for (actual, expected) in summary.tensors.iter().zip(&manifest.tensor_records) {
+        if actual.name != expected.name
+            || actual.ggml_type_id != expected.ggml_type_id
+            || actual.dimensions != expected.dimensions
+            || actual.relative_offset != expected.shard_relative_offset
+            || actual.byte_len != Some(expected.byte_len)
+        {
+            bail!(
+                "GGUF shard tensor descriptor '{}' does not match its manifest record",
+                actual.name
+            );
+        }
+    }
+
+    if record.expires_at_unix <= unix_now()? {
+        bail!("allocation lease expired during shard verification");
+    }
+
+    Ok(GgufShardArtifact {
+        shard_path,
+        manifest_path: manifest_path.to_path_buf(),
+        manifest,
+    })
+}
+
 fn manifests_match_for_retry(existing: &GgufShardManifest, expected: &GgufShardManifest) -> bool {
     let mut normalized = existing.clone();
     normalized.generated_at_unix = expected.generated_at_unix;
@@ -1209,6 +1393,10 @@ mod tests {
             assert_eq!(digest(&shard_bytes), artifact.manifest.shard_sha256);
             assert_eq!(shard_bytes.len() as u64, artifact.manifest.shard_bytes);
             assert!(artifact.manifest_path.is_file());
+
+            let verified = verify_shard_artifact(&artifact.manifest_path, &record).unwrap();
+            assert_eq!(verified.manifest, artifact.manifest);
+            assert_eq!(verified.shard_path, artifact.shard_path);
         }
 
         assert_eq!(seen.len(), 3);
@@ -1309,4 +1497,82 @@ mod tests {
         assert!(create_shards(&link_path, &record, &root.join("shards"), None).is_err());
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn shard_verification_rejects_modified_tensor_manifest_and_payload() {
+        let root = temp_path("verify-tamper");
+        fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("tiny.gguf");
+        let output_dir = root.join("shards");
+        let source = fixture();
+        fs::write(&model_path, &source).unwrap();
+        let record = lease(digest(&source));
+        let artifacts = create_shards(&model_path, &record, &output_dir, None).unwrap();
+        let artifact = &artifacts[0];
+
+        let mut manifest = read_existing_manifest(&artifact.manifest_path).unwrap();
+        manifest.tensor_records[0].name = "forged.tensor".into();
+        fs::write(&artifact.manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        let error = verify_shard_artifact(&artifact.manifest_path, &record).unwrap_err();
+        assert!(error.to_string().contains("does not match its manifest"));
+
+        fs::write(
+            &artifact.manifest_path,
+            serde_json::to_vec_pretty(&artifact.manifest).unwrap(),
+        )
+        .unwrap();
+        let mut bytes = fs::read(&artifact.shard_path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x80;
+        fs::write(&artifact.shard_path, bytes).unwrap();
+        let error = verify_shard_artifact(&artifact.manifest_path, &record).unwrap_err();
+        assert!(error.to_string().contains("SHA-256"));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shard_verification_rejects_manifest_bound_to_another_lease() {
+        let root = temp_path("verify-lease");
+        fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("tiny.gguf");
+        let output_dir = root.join("shards");
+        let source = fixture();
+        fs::write(&model_path, &source).unwrap();
+        let record = lease(digest(&source));
+        let artifacts = create_shards(&model_path, &record, &output_dir, None).unwrap();
+
+        let mut other_lease = record.clone();
+        other_lease.lease_id = Uuid::new_v4().to_string();
+        assert!(verify_shard_artifact(&artifacts[0].manifest_path, &other_lease).is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shard_verification_refuses_symbolic_link_artifacts() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_path("verify-symlink");
+        fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("tiny.gguf");
+        let output_dir = root.join("shards");
+        let source = fixture();
+        fs::write(&model_path, &source).unwrap();
+        let record = lease(digest(&source));
+        let artifacts = create_shards(&model_path, &record, &output_dir, None).unwrap();
+        let artifact = &artifacts[0];
+
+        let link_name = "linked-shard.gguf";
+        symlink(&artifact.shard_path, output_dir.join(link_name)).unwrap();
+        let mut manifest = artifact.manifest.clone();
+        manifest.shard_file = link_name.into();
+        let linked_manifest = output_dir.join("linked-shard.json");
+        fs::write(&linked_manifest, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+        assert!(verify_shard_artifact(&linked_manifest, &record).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
 }

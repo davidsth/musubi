@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.22.0 — Verify lease-bound GGUF layer shards
+
+- Added `verify-shard` to validate a generated shard before any network transfer.
+- Binds the sidecar manifest to the saved, unexpired allocation lease, coordinator, worker process session, and exact assigned layer range.
+- Revalidates the complete lease layer partition and checks that each tensor belongs to the worker's assigned range, non-layer tensor inventory matches the manifest, and tensor storage bytes equal the worker's logical reservation.
+- Opens the shard without following symbolic links/reparse points, verifies byte length and SHA-256 through the opened handle, reparses the GGUF container, and compares every tensor name, type, shape, relative offset, and storage length with the manifest.
+- Re-hashes the same opened file handle after parsing; rejects expired leases, mismatched manifests, altered payloads, and non-regular artifacts.
+- Adds round-trip, altered-manifest, altered-payload, wrong-lease, and Unix symbolic-link regression tests.
+- No network staging, runtime loading, or tensor/control-plane wire-format changes are included.
+
+
 ## v0.21.0 — Generate lease-specific GGUF layer shards
 
 - Added an offline shard writer that preserves the source metadata block byte-for-byte, rebuilds aligned tensor descriptors, and copies only tensors assigned by each worker's contiguous layer range.

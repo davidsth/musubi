@@ -241,6 +241,15 @@ enum Command {
         #[arg(long)]
         node_id: Option<String>,
     },
+    /// Verify a generated GGUF shard, its tensor table, and its allocation-lease binding.
+    VerifyShard {
+        /// Saved allocation lease used to generate the shard.
+        #[arg(long)]
+        lease: PathBuf,
+        /// JSON sidecar manifest emitted by shard-gguf.
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     /// Run a cluster manager that authenticates node registrations and heartbeats.
     Manager {
         #[arg(long, default_value = "0.0.0.0:9002")]
@@ -328,6 +337,7 @@ async fn main() -> Result<()> {
             output_dir,
             node_id,
         } => shard_gguf(lease, model, output_dir, node_id).await,
+        Command::VerifyShard { lease, manifest } => verify_shard(lease, manifest).await,
         Command::Manager {
             bind,
             timeout_ms,
@@ -953,6 +963,29 @@ async fn shard_gguf(
         println!("  Manifest: {}", artifact.manifest_path.display());
     }
     println!("These are partial GGUF containers, not standalone llama.cpp models.");
+    Ok(())
+}
+
+
+async fn verify_shard(lease_path: PathBuf, manifest_path: PathBuf) -> Result<()> {
+    let record = allocation::load_lease_record(&lease_path)?;
+    let artifact = tokio::task::spawn_blocking(move || {
+        shard::verify_shard_artifact(&manifest_path, &record)
+    })
+    .await
+    .context("joining GGUF shard-verification task")??;
+
+    println!(
+        "Verified GGUF shard for worker {} | layers {:?}..{:?} | {} tensor(s) | {:.2} MiB",
+        artifact.manifest.node_id,
+        artifact.manifest.first_layer,
+        artifact.manifest.end_layer_exclusive,
+        artifact.manifest.tensor_count,
+        artifact.manifest.shard_bytes as f64 / 1024.0_f64.powi(2)
+    );
+    println!("SHA-256: {}", artifact.manifest.shard_sha256);
+    println!("Artifact: {}", artifact.shard_path.display());
+    println!("Lease: {}", artifact.manifest.lease_id);
     Ok(())
 }
 
