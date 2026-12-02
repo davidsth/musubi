@@ -38,6 +38,8 @@ pub const DEFAULT_SHARD_STAGE_PARALLELISM: usize = 2;
 pub const MAX_SHARD_STAGE_PARALLELISM: usize = 8;
 /// Bounds metadata and task creation for one lease.
 pub const MAX_SHARD_STAGE_TARGETS: usize = 256;
+/// Caps aggregate serialized shard metadata retained for one staging batch.
+pub const MAX_SHARD_STAGE_BATCH_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 const SHARD_STAGE_PROTOCOL_VERSION: u16 = 1;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 const MAX_SHARD_BYTES: u64 = 256 * 1024 * 1024 * 1024;
@@ -851,6 +853,26 @@ pub async fn send_to_worker(
     }
 }
 
+/// Add one serialized sidecar to a batch while enforcing the aggregate metadata limit.
+pub fn add_manifest_batch_bytes(
+    current_bytes: usize,
+    manifest: &GgufShardManifest,
+) -> Result<usize> {
+    let encoded_bytes = serde_json::to_vec(manifest)
+        .context("serializing GGUF shard manifest for batch-size validation")?
+        .len();
+    let total = current_bytes
+        .checked_add(encoded_bytes)
+        .context("aggregate shard manifest byte count overflow")?;
+    if total > MAX_SHARD_STAGE_BATCH_MANIFEST_BYTES {
+        bail!(
+            "aggregate GGUF shard manifests exceed the {} MiB staging-batch limit",
+            MAX_SHARD_STAGE_BATCH_MANIFEST_BYTES / (1024 * 1024)
+        );
+    }
+    Ok(total)
+}
+
 /// Stage worker-specific shard files using a bounded number of concurrent TCP streams.
 /// Every manifest is checked against the same saved lease before any network task starts.
 pub async fn send_to_workers(
@@ -875,7 +897,9 @@ pub async fn send_to_workers(
     }
 
     let mut node_ids = HashSet::with_capacity(jobs.len());
+    let mut manifest_batch_bytes = 0usize;
     for (address, _, manifest) in &jobs {
+        manifest_batch_bytes = add_manifest_batch_bytes(manifest_batch_bytes, manifest)?;
         if address.port() == 0 || address.ip().is_unspecified() {
             bail!("shard-stage target address must have a specified IP and nonzero port");
         }
@@ -1289,6 +1313,15 @@ mod tests {
         std::fs::remove_file(&artifact_path).unwrap();
         std::fs::remove_file(&manifest_path).unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shard_manifest_batch_metadata_has_an_aggregate_size_limit() {
+        let manifest = sample_request().manifest;
+        let first_size = add_manifest_batch_bytes(0, &manifest).unwrap();
+        assert!(first_size > 0);
+        assert!(first_size <= MAX_SHARD_STAGE_BATCH_MANIFEST_BYTES);
+        assert!(add_manifest_batch_bytes(MAX_SHARD_STAGE_BATCH_MANIFEST_BYTES, &manifest).is_err());
     }
 
     #[tokio::test]
