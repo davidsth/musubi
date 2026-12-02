@@ -1366,7 +1366,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let server_key = key.clone();
-        let server = tokio::spawn(async move -> Result<()> {
+        let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             let received: ShardStageRequest =
                 read_frame(&mut stream, MAX_REQUEST_FRAME_BYTES).await?;
@@ -1400,7 +1400,7 @@ mod tests {
                 Some(manifest_filename(&received.lease.lease_id, &received.target_node_id)),
             )
             .await?;
-            Ok(())
+            Ok::<(), anyhow::Error>(())
         });
 
         let results = send_to_workers(
