@@ -401,4 +401,13 @@ Managed workers run a separate shard-staging TCP listener on \`0.0.0.0:9005\` by
 
 The coordinator re-verifies each local shard against the saved allocation lease before sending it. Each request carries the complete lease and shard manifest under an HMAC-SHA256 signature, bound to a fresh request UUID, the coordinator identity, target worker process session, shard digest, and exact byte length. The worker checks the authenticated request against its own active reservation, receives the exact declared byte count with a bounded 1 MiB buffer, checks SHA-256, writes the manifest, reparses the GGUF shard through the existing verifier, rechecks the live reservation, and publishes the artifact and sidecar without overwriting existing files. A repeated completed transfer is accepted only when the existing artifact and manifest verify against the same lease.
 
-The new TCP service is independent of the v9 UDP control plane, the fixed 32-byte UDP tensor data-plane header, and the full-model TCP staging service on port 9004. It handles one shard upload at a time. There is no resumable transfer or automatic lease renewal yet; all selected shards must finish before the logical lease expires (maximum current TTL: 300 seconds). HMAC provides authentication and integrity, not confidentiality; shard bytes and model metadata are not encrypted. This feature transfers partial GGUF artifacts only; it does not load them into llama.cpp or execute inference.
+The coordinator accepts `--parallelism 1..=8` (default 2), for example:
+
+    cargo run --release -- stage-shards \
+      --lease model-lease.json \
+      --shard-dir ./aitp-shards \
+      --parallelism 4
+
+Before opening any worker connection, the coordinator verifies every selected local shard against the saved lease. If local preflight fails for any target, no uploads are started. Otherwise, uploads are fanned out across distinct workers with a bounded number of concurrent TCP streams; each worker still processes one shard upload at a time. The command reports each worker's result in lease order and continues the other transfers when one worker is unreachable or rejects its request.
+
+The new TCP service is independent of the v9 UDP control plane, the fixed 32-byte UDP tensor data-plane header, and the full-model TCP staging service on port 9004. The worker listener handles one shard upload at a time. There is no resumable transfer or automatic lease renewal yet; all selected shards must finish before the logical lease expires (maximum current TTL: 300 seconds). HMAC provides authentication and integrity, not confidentiality; shard bytes and model metadata are not encrypted. This feature transfers partial GGUF artifacts only; it does not load them into llama.cpp or execute inference.

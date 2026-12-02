@@ -24,6 +24,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::Mutex,
+    task::JoinSet,
     time::timeout,
 };
 use uuid::Uuid;
@@ -31,6 +32,12 @@ use uuid::Uuid;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_SHARD_STAGE_PORT: u16 = 9005;
+/// Default number of different worker shard uploads performed concurrently.
+pub const DEFAULT_SHARD_STAGE_PARALLELISM: usize = 2;
+/// Bounds simultaneous shard sender buffers and TCP streams.
+pub const MAX_SHARD_STAGE_PARALLELISM: usize = 8;
+/// Bounds metadata and task creation for one lease.
+pub const MAX_SHARD_STAGE_TARGETS: usize = 256;
 const SHARD_STAGE_PROTOCOL_VERSION: u16 = 1;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 const MAX_SHARD_BYTES: u64 = 256 * 1024 * 1024 * 1024;
@@ -48,6 +55,15 @@ pub enum ShardStageStatus {
     AlreadyPresent,
     Rejected,
     Complete,
+}
+
+/// Outcome for one assigned worker in a bounded shard-staging fan-out.
+/// Results are returned in lease order even when transfers complete out of order.
+#[derive(Debug)]
+pub struct ShardStageWorkerResult {
+    pub node_id: String,
+    pub address: SocketAddr,
+    pub result: Result<ShardStageReply>,
 }
 
 /// The coordinator sends the complete authenticated lease and shard sidecar.
@@ -300,7 +316,9 @@ async fn serve_connection(
             session_id,
             key,
             ShardStageStatus::Rejected,
-            Some(format!("allocation lease is not active on this worker: {error:#}")),
+            Some(format!(
+                "allocation lease is not active on this worker: {error:#}"
+            )),
             None,
             None,
         )
@@ -366,11 +384,7 @@ async fn serve_connection(
             let recovery_artifact = artifact_path.clone();
             let expected = request.manifest.clone();
             let recovered = tokio::task::spawn_blocking(move || {
-                recover_orphan_manifest(
-                    &recovery_manifest,
-                    &recovery_artifact,
-                    &expected,
-                )
+                recover_orphan_manifest(&recovery_manifest, &recovery_artifact, &expected)
             })
             .await
             .context("joining orphan shard-manifest recovery task")?;
@@ -401,7 +415,10 @@ async fn serve_connection(
                 session_id,
                 key,
                 ShardStageStatus::Rejected,
-                Some("worker shard destination exists but does not match this lease and manifest".into()),
+                Some(
+                    "worker shard destination exists but does not match this lease and manifest"
+                        .into(),
+                ),
                 None,
                 None,
             )
@@ -410,11 +427,12 @@ async fn serve_connection(
     }
 
     let temporary_dir = shard_dir.join(format!(".aitp-shard-stage-{}.tmp", Uuid::new_v4()));
-    fs::create_dir(&temporary_dir)
-        .await
-        .with_context(|| {
-            format!("creating temporary shard directory {}", temporary_dir.display())
-        })?;
+    fs::create_dir(&temporary_dir).await.with_context(|| {
+        format!(
+            "creating temporary shard directory {}",
+            temporary_dir.display()
+        )
+    })?;
     let temporary_artifact = temporary_dir.join(&request.manifest.shard_file);
     let mut output = match OpenOptions::new()
         .write(true)
@@ -567,7 +585,8 @@ async fn serve_connection(
             key,
             ShardStageStatus::Rejected,
             Some(
-                "worker could not publish the verified shard without overwriting an artifact".into(),
+                "worker could not publish the verified shard without overwriting an artifact"
+                    .into(),
             ),
             None,
             None,
@@ -657,7 +676,6 @@ async fn receive_payload(
     Ok(())
 }
 
-
 /// Remove a crash-left manifest only when it is exactly the manifest expected for
 /// this request and the corresponding artifact is still absent. This repairs the
 /// manifest-first publication window without accepting or replacing foreign files.
@@ -672,8 +690,8 @@ fn recover_orphan_manifest(
         Err(error) => return Err(error).context("checking shard artifact during recovery"),
     }
 
-    let metadata = std::fs::symlink_metadata(manifest_path)
-        .context("inspecting orphan shard manifest")?;
+    let metadata =
+        std::fs::symlink_metadata(manifest_path).context("inspecting orphan shard manifest")?;
     if !metadata.file_type().is_file()
         || metadata.len() == 0
         || metadata.len() > shard::MAX_SHARD_MANIFEST_BYTES as u64
@@ -715,7 +733,8 @@ fn publish_no_overwrite(
         .context("publishing shard manifest without overwriting an existing file")?;
     if let Err(error) = std::fs::hard_link(source_artifact, final_artifact) {
         let _ = std::fs::remove_file(final_manifest);
-        return Err(error).context("publishing shard artifact without overwriting an existing file");
+        return Err(error)
+            .context("publishing shard artifact without overwriting an existing file");
     }
     Ok(())
 }
@@ -832,6 +851,125 @@ pub async fn send_to_worker(
     }
 }
 
+/// Stage worker-specific shard files using a bounded number of concurrent TCP streams.
+/// Every manifest is checked against the same saved lease before any network task starts.
+pub async fn send_to_workers(
+    jobs: Vec<(SocketAddr, PathBuf, GgufShardManifest)>,
+    lease: &AllocationLeaseRecord,
+    key: &[u8],
+    parallelism: usize,
+) -> Result<Vec<ShardStageWorkerResult>> {
+    if !(1..=MAX_SHARD_STAGE_PARALLELISM).contains(&parallelism) {
+        bail!(
+            "shard-stage parallelism must be between 1 and {MAX_SHARD_STAGE_PARALLELISM}"
+        );
+    }
+    if jobs.len() > MAX_SHARD_STAGE_TARGETS {
+        bail!(
+            "shard-stage target count exceeds the safety limit of {MAX_SHARD_STAGE_TARGETS}"
+        );
+    }
+    allocation::validate_lease_record(lease)
+        .context("validating allocation lease before shard fan-out")?;
+    if lease.expires_at_unix <= allocation::unix_now()? {
+        bail!("allocation lease expired before shard staging");
+    }
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut node_ids = HashSet::with_capacity(jobs.len());
+    for (address, _, manifest) in &jobs {
+        if address.port() == 0 || address.ip().is_unspecified() {
+            bail!("shard-stage target address must have a specified IP and nonzero port");
+        }
+        if !node_ids.insert(manifest.node_id.clone()) {
+            bail!("shard-stage target list contains a duplicate worker node ID");
+        }
+        // Constructing a request here runs the same complete lease, layer-partition,
+        // reservation, session, and manifest checks used by the worker protocol.
+        let request = ShardStageRequest {
+            version: SHARD_STAGE_PROTOCOL_VERSION,
+            request_id: Uuid::new_v4().to_string(),
+            target_node_id: manifest.node_id.clone(),
+            target_session_id: manifest.node_session_id.clone(),
+            shard_bytes: manifest.shard_bytes,
+            shard_sha256: manifest.shard_sha256.clone(),
+            lease: lease.clone(),
+            manifest: manifest.clone(),
+            auth_tag: Vec::new(),
+        };
+        request.validate()?;
+    }
+
+    let total = jobs.len();
+    let mut pending = jobs.into_iter().enumerate();
+    let shared_lease = Arc::new(lease.clone());
+    let shared_key: Arc<[u8]> = Arc::<[u8]>::from(key.to_vec());
+    let mut tasks: JoinSet<(usize, ShardStageWorkerResult)> = JoinSet::new();
+
+    for _ in 0..parallelism {
+        if let Some((index, job)) = pending.next() {
+            spawn_shard_stage_worker(
+                &mut tasks,
+                index,
+                job,
+                shared_lease.clone(),
+                shared_key.clone(),
+            );
+        }
+    }
+
+    let mut completed = Vec::with_capacity(total);
+    while let Some(joined) = tasks.join_next().await {
+        completed.push(joined.context("joining shard-stage worker transfer task")?);
+        if let Some((index, job)) = pending.next() {
+            spawn_shard_stage_worker(
+                &mut tasks,
+                index,
+                job,
+                shared_lease.clone(),
+                shared_key.clone(),
+            );
+        }
+    }
+
+    completed.sort_unstable_by_key(|(index, _)| *index);
+    Ok(completed
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect())
+}
+
+fn spawn_shard_stage_worker(
+    tasks: &mut JoinSet<(usize, ShardStageWorkerResult)>,
+    index: usize,
+    job: (SocketAddr, PathBuf, GgufShardManifest),
+    lease: Arc<AllocationLeaseRecord>,
+    key: Arc<[u8]>,
+) {
+    tasks.spawn(async move {
+        let (address, shard_path, manifest) = job;
+        let node_id = manifest.node_id.clone();
+        let result = send_to_worker(
+            address,
+            &shard_path,
+            lease.as_ref(),
+            &manifest,
+            key.as_ref(),
+        )
+        .await;
+        (
+            index,
+            ShardStageWorkerResult {
+                node_id,
+                address,
+                result,
+            },
+        )
+    });
+}
+
 fn verify_reply_for_request(
     reply: &ShardStageReply,
     request: &ShardStageRequest,
@@ -876,7 +1014,9 @@ pub fn verify_request(request: &ShardStageRequest, key: &[u8]) -> Result<bool> {
     if request.auth_tag.len() != 32 || request.validate().is_err() {
         return Ok(false);
     }
-    Ok(request_mac(request, key)?.verify_slice(&request.auth_tag).is_ok())
+    Ok(request_mac(request, key)?
+        .verify_slice(&request.auth_tag)
+        .is_ok())
 }
 
 fn request_mac(request: &ShardStageRequest, key: &[u8]) -> Result<HmacSha256> {
@@ -1002,7 +1142,9 @@ fn parse_layer_index(name: &str) -> Result<Option<u64>> {
     if index.is_empty() || suffix.is_empty() {
         bail!("malformed transformer tensor name in shard manifest");
     }
-    Ok(Some(index.parse().context("invalid transformer layer index")?))
+    Ok(Some(
+        index.parse().context("invalid transformer layer index")?,
+    ))
 }
 
 fn valid_uuid(value: &str) -> bool {
@@ -1098,7 +1240,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn orphan_manifest_recovery_removes_only_the_exact_sidecar() {
         let request = sample_request();
@@ -1112,12 +1253,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(recover_orphan_manifest(
-            &manifest_path,
-            &artifact_path,
-            &request.manifest
-        )
-        .unwrap());
+        assert!(
+            recover_orphan_manifest(&manifest_path, &artifact_path, &request.manifest).unwrap()
+        );
         assert!(!manifest_path.exists());
         assert!(!artifact_path.exists());
 
@@ -1128,12 +1266,9 @@ mod tests {
             serde_json::to_vec_pretty(&mismatched).unwrap(),
         )
         .unwrap();
-        assert!(recover_orphan_manifest(
-            &manifest_path,
-            &artifact_path,
-            &request.manifest
-        )
-        .is_err());
+        assert!(
+            recover_orphan_manifest(&manifest_path, &artifact_path, &request.manifest).is_err()
+        );
         assert!(manifest_path.exists());
 
         std::fs::remove_dir_all(root).unwrap();
@@ -1153,17 +1288,135 @@ mod tests {
         .unwrap();
         std::fs::write(&artifact_path, b"present").unwrap();
 
-        assert!(!recover_orphan_manifest(
-            &manifest_path,
-            &artifact_path,
-            &request.manifest
-        )
-        .unwrap());
+        assert!(
+            !recover_orphan_manifest(&manifest_path, &artifact_path, &request.manifest).unwrap()
+        );
         assert!(manifest_path.exists());
 
         std::fs::remove_file(&artifact_path).unwrap();
         std::fs::remove_file(&manifest_path).unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shard_stage_fanout_rejects_invalid_limits_and_duplicate_workers() {
+        let request = sample_request();
+        let address = "127.0.0.1:9005".parse().unwrap();
+        let job = (address, PathBuf::from("unused.gguf"), request.manifest.clone());
+        let key = [0x5a; 32];
+
+        assert!(
+            send_to_workers(
+                vec![job.clone()],
+                &request.lease,
+                &key,
+                0,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            send_to_workers(
+                vec![job.clone()],
+                &request.lease,
+                &key,
+                MAX_SHARD_STAGE_PARALLELISM + 1,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            send_to_workers(
+                vec![job.clone(), job],
+                &request.lease,
+                &key,
+                2,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            send_to_workers(
+                Vec::new(),
+                &request.lease,
+                &key,
+                1,
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_shard_fanout_transfers_and_verifies_a_worker_receipt() -> Result<()> {
+        let mut request = sample_request();
+        let key = vec![0x5a; 32];
+        let payload = vec![0x6d; 1024 * 1024 + 29];
+        request.manifest.shard_bytes = payload.len() as u64;
+        request.manifest.shard_sha256 = format!("{:x}", Sha256::digest(&payload));
+        request.shard_bytes = request.manifest.shard_bytes;
+        request.shard_sha256 = request.manifest.shard_sha256.clone();
+
+        let root = std::env::temp_dir().join(format!("aitp-shard-fanout-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let shard_path = root.join(&request.manifest.shard_file);
+        std::fs::write(&shard_path, &payload)?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server_key = key.clone();
+        let server = tokio::spawn(async move -> Result<()> {
+            let (mut stream, _) = listener.accept().await?;
+            let received: ShardStageRequest =
+                read_frame(&mut stream, MAX_REQUEST_FRAME_BYTES).await?;
+            assert!(verify_request(&received, &server_key)?);
+            send_status(
+                &mut stream,
+                &received,
+                &received.target_node_id,
+                &received.target_session_id,
+                &server_key,
+                ShardStageStatus::Ready,
+                None,
+                None,
+                None,
+            )
+            .await?;
+
+            let mut bytes = vec![0u8; received.shard_bytes as usize];
+            stream.read_exact(&mut bytes).await?;
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), received.shard_sha256);
+
+            send_status(
+                &mut stream,
+                &received,
+                &received.target_node_id,
+                &received.target_session_id,
+                &server_key,
+                ShardStageStatus::Complete,
+                None,
+                Some(received.manifest.shard_file.clone()),
+                Some(manifest_filename(&received.lease.lease_id, &received.target_node_id)),
+            )
+            .await?;
+            Ok(())
+        });
+
+        let results = send_to_workers(
+            vec![(address, shard_path.clone(), request.manifest.clone())],
+            &request.lease,
+            &key,
+            1,
+        )
+        .await?;
+        server.await??;
+        assert_eq!(results.len(), 1);
+        let reply = results.into_iter().next().unwrap().result?;
+        assert_eq!(reply.status, ShardStageStatus::Complete);
+        assert_eq!(reply.node_id, request.target_node_id);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -1183,8 +1436,7 @@ mod tests {
         assert!(!verify_request(&changed_reservation, &key).unwrap());
 
         let mut changed_session = request;
-        changed_session.manifest.node_session_id =
-            "00000000-0000-4000-8000-000000000099".into();
+        changed_session.manifest.node_session_id = "00000000-0000-4000-8000-000000000099".into();
         assert!(!verify_request(&changed_session, &key).unwrap());
     }
 

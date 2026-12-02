@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.24.0 — Add bounded concurrent GGUF shard staging
+
+- Added coordinator-side shard transfer fan-out with a bounded 1–8 concurrency limit (default 2), using the existing authenticated TCP shard-staging protocol.
+- Validates every selected local shard and its lease/session/layer/reservation binding before starting any network transfer; a local preflight failure prevents a partial rollout.
+- Keeps each worker-specific request and signed receipt independently bound to the worker process session, allocation lease, shard digest, and exact byte length.
+- Collects each worker's outcome without allowing one unreachable or rejecting worker to prevent attempts to remaining workers; returns results in lease order.
+- Keeps the worker listener serial so each node has one bounded shard writer at a time; concurrency is across different workers.
+- Adds tests for fan-out limits, duplicate-target rejection, empty batches, and a multi-chunk (>1 MiB) authenticated TCP transfer with signed receipt verification.
+- No JSON control-plane schema, TCP shard-stage frame, or fixed 32-byte UDP tensor data-plane wire-format changes. No inference runtime or arbitrary remote execution added.
+
+
 ## v0.22.0 — Verify lease-bound GGUF layer shards
 
 - Added `verify-shard` to validate a generated shard before any network transfer.

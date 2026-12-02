@@ -268,6 +268,9 @@ enum Command {
         /// Worker shard-stage TCP port.
         #[arg(long, default_value_t = shard_stage::DEFAULT_SHARD_STAGE_PORT)]
         stage_port: u16,
+        /// Maximum simultaneous worker shard uploads (1–8, default 2).
+        #[arg(long, default_value_t = shard_stage::DEFAULT_SHARD_STAGE_PARALLELISM)]
+        parallelism: usize,
     },
     /// Run a cluster manager that authenticates node registrations and heartbeats.
     Manager {
@@ -369,9 +372,13 @@ async fn main() -> Result<()> {
             node_id,
         } => shard_gguf(lease, model, output_dir, node_id).await,
         Command::VerifyShard { lease, manifest } => verify_shard(lease, manifest).await,
-        Command::StageShards { lease, shard_dir, node_id, stage_port } => {
-            stage_shards(lease, shard_dir, node_id, stage_port).await
-        }
+        Command::StageShards {
+            lease,
+            shard_dir,
+            node_id,
+            stage_port,
+            parallelism,
+        } => stage_shards(lease, shard_dir, node_id, stage_port, parallelism).await,
         Command::Manager {
             bind,
             timeout_ms,
@@ -1158,9 +1165,16 @@ async fn stage_shards(
     shard_dir: PathBuf,
     node_filter: Option<String>,
     stage_port: u16,
+    parallelism: usize,
 ) -> Result<()> {
     if stage_port == 0 {
         bail!("shard-stage TCP port must be nonzero");
+    }
+    if !(1..=shard_stage::MAX_SHARD_STAGE_PARALLELISM).contains(&parallelism) {
+        bail!(
+            "--parallelism must be between 1 and {}",
+            shard_stage::MAX_SHARD_STAGE_PARALLELISM
+        );
     }
     let key = auth::cluster_key_from_env()?.context(
         "set AITP_CLUSTER_KEY to the same 32+ byte secret used by the manager and workers",
@@ -1196,11 +1210,14 @@ async fn stage_shards(
     }
 
     println!(
-        "Staging locally verified GGUF layer shards to {} worker(s) over TCP port {}.",
-        targets.len(),
-        stage_port
+        "Preflighting {} local GGUF shard(s) before network transfer.",
+        targets.len()
     );
+    let mut jobs = Vec::with_capacity(targets.len());
     let mut failures = Vec::new();
+
+    // Verify every local shard before contacting any worker. This avoids starting a
+    // partial rollout when one assigned artifact is missing, stale, or corrupted.
     for target in targets {
         let manifest_path = shard_dir.join(shard_stage::manifest_filename(
             &record.lease_id,
@@ -1236,25 +1253,43 @@ async fn stage_shards(
         let control_address: SocketAddr = match target.address.parse() {
             Ok(address) => address,
             Err(error) => {
-                failures.push(format!("{}: invalid worker address: {error}", target.node_id));
+                failures.push(format!(
+                    "{}: invalid worker address: {error}",
+                    target.node_id
+                ));
                 continue;
             }
         };
         let stage_address = SocketAddr::new(control_address.ip(), stage_port);
-        match shard_stage::send_to_worker(
-            stage_address,
-            &artifact.shard_path,
-            &record,
-            &artifact.manifest,
-            &key,
-        )
-        .await
-        {
+        jobs.push((stage_address, artifact.shard_path, artifact.manifest));
+    }
+
+    if !failures.is_empty() {
+        bail!(
+            "GGUF shard staging preflight failed for {} worker(s); no network transfers were started: {}",
+            failures.len(),
+            failures.join("; ")
+        );
+    }
+    if record.expires_at_unix <= allocation::unix_now()? {
+        bail!("allocation lease expired during local shard preflight");
+    }
+
+    println!(
+        "Staging {} verified GGUF shard(s) over TCP port {} with at most {} concurrent worker uploads.",
+        jobs.len(),
+        stage_port,
+        parallelism
+    );
+    let outcomes =
+        shard_stage::send_to_workers(jobs, &record, &key, parallelism).await?;
+    for outcome in outcomes {
+        match outcome.result {
             Ok(reply) => println!(
                 "{:?}: node {} at {} | {} | {:.2} MiB | lease {}",
                 reply.status,
                 reply.node_id,
-                stage_address,
+                outcome.address,
                 reply.artifact_file.as_deref().unwrap_or("no artifact"),
                 reply.shard_bytes as f64 / 1024.0_f64.powi(2),
                 reply.lease_id
@@ -1262,18 +1297,17 @@ async fn stage_shards(
             Err(error) => {
                 eprintln!(
                     "FAILED: node {} at {} | {error:#}",
-                    target.node_id, stage_address
+                    outcome.node_id, outcome.address
                 );
                 failures.push(format!(
                     "{} at {}: {error:#}",
-                    target.node_id, stage_address
+                    outcome.node_id, outcome.address
                 ));
             }
         }
-        if record.expires_at_unix <= allocation::unix_now()? {
-            failures.push("allocation lease expired during shard staging".into());
-            break;
-        }
+    }
+    if record.expires_at_unix <= allocation::unix_now()? {
+        failures.push("allocation lease expired during shard staging".into());
     }
 
     if !failures.is_empty() {
@@ -1876,11 +1910,9 @@ async fn run_node(
         });
         println!("Lease-bound GGUF staging TCP listener active on {stage_bind}");
 
-        let shard_listener = TcpListener::bind(shard_stage_bind)
-            .await
-            .with_context(|| {
-                format!("binding authenticated GGUF shard staging listener {shard_stage_bind}")
-            })?;
+        let shard_listener = TcpListener::bind(shard_stage_bind).await.with_context(|| {
+            format!("binding authenticated GGUF shard staging listener {shard_stage_bind}")
+        })?;
         let shard_book = allocation_book.clone();
         let shard_node_id = node_id.clone();
         let shard_session_id = session_id.clone();
