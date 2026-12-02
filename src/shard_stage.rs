@@ -860,14 +860,10 @@ pub async fn send_to_workers(
     parallelism: usize,
 ) -> Result<Vec<ShardStageWorkerResult>> {
     if !(1..=MAX_SHARD_STAGE_PARALLELISM).contains(&parallelism) {
-        bail!(
-            "shard-stage parallelism must be between 1 and {MAX_SHARD_STAGE_PARALLELISM}"
-        );
+        bail!("shard-stage parallelism must be between 1 and {MAX_SHARD_STAGE_PARALLELISM}");
     }
     if jobs.len() > MAX_SHARD_STAGE_TARGETS {
-        bail!(
-            "shard-stage target count exceeds the safety limit of {MAX_SHARD_STAGE_TARGETS}"
-        );
+        bail!("shard-stage target count exceeds the safety limit of {MAX_SHARD_STAGE_TARGETS}");
     }
     allocation::validate_lease_record(lease)
         .context("validating allocation lease before shard fan-out")?;
@@ -935,10 +931,7 @@ pub async fn send_to_workers(
     }
 
     completed.sort_unstable_by_key(|(index, _)| *index);
-    Ok(completed
-        .into_iter()
-        .map(|(_, result)| result)
-        .collect())
+    Ok(completed.into_iter().map(|(_, result)| result).collect())
 }
 
 fn spawn_shard_stage_worker(
@@ -1302,50 +1295,33 @@ mod tests {
     async fn shard_stage_fanout_rejects_invalid_limits_and_duplicate_workers() {
         let request = sample_request();
         let address = "127.0.0.1:9005".parse().unwrap();
-        let job = (address, PathBuf::from("unused.gguf"), request.manifest.clone());
+        let job = (
+            address,
+            PathBuf::from("unused.gguf"),
+            request.manifest.clone(),
+        );
         let key = [0x5a; 32];
 
-        assert!(
-            send_to_workers(
-                vec![job.clone()],
-                &request.lease,
-                &key,
-                0,
-            )
+        assert!(send_to_workers(vec![job.clone()], &request.lease, &key, 0,)
             .await
-            .is_err()
-        );
+            .is_err());
+        assert!(send_to_workers(
+            vec![job.clone()],
+            &request.lease,
+            &key,
+            MAX_SHARD_STAGE_PARALLELISM + 1,
+        )
+        .await
+        .is_err());
         assert!(
-            send_to_workers(
-                vec![job.clone()],
-                &request.lease,
-                &key,
-                MAX_SHARD_STAGE_PARALLELISM + 1,
-            )
-            .await
-            .is_err()
+            send_to_workers(vec![job.clone(), job], &request.lease, &key, 2,)
+                .await
+                .is_err()
         );
-        assert!(
-            send_to_workers(
-                vec![job.clone(), job],
-                &request.lease,
-                &key,
-                2,
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            send_to_workers(
-                Vec::new(),
-                &request.lease,
-                &key,
-                1,
-            )
+        assert!(send_to_workers(Vec::new(), &request.lease, &key, 1,)
             .await
             .unwrap()
-            .is_empty()
-        );
+            .is_empty());
     }
 
     #[tokio::test]
@@ -1386,7 +1362,10 @@ mod tests {
 
             let mut bytes = vec![0u8; received.shard_bytes as usize];
             stream.read_exact(&mut bytes).await?;
-            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), received.shard_sha256);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                received.shard_sha256
+            );
 
             send_status(
                 &mut stream,
@@ -1397,7 +1376,10 @@ mod tests {
                 ShardStageStatus::Complete,
                 None,
                 Some(received.manifest.shard_file.clone()),
-                Some(manifest_filename(&received.lease.lease_id, &received.target_node_id)),
+                Some(manifest_filename(
+                    &received.lease.lease_id,
+                    &received.target_node_id,
+                )),
             )
             .await?;
             Ok::<(), anyhow::Error>(())
