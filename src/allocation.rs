@@ -1043,8 +1043,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            book.authorize_shard_stage(
+        assert!(book
+            .authorize_shard_stage(
                 &request.coordinator_node_id,
                 &request.target_node_id,
                 &request.target_session_id,
@@ -1056,10 +1056,9 @@ mod tests {
                 10_120,
                 now,
             )
-            .is_ok()
-        );
-        assert!(
-            book.authorize_shard_stage(
+            .is_ok());
+        assert!(book
+            .authorize_shard_stage(
                 &request.coordinator_node_id,
                 &request.target_node_id,
                 &request.target_session_id,
@@ -1071,10 +1070,9 @@ mod tests {
                 10_120,
                 now,
             )
-            .is_err()
-        );
-        assert!(
-            book.authorize_shard_stage(
+            .is_err());
+        assert!(book
+            .authorize_shard_stage(
                 &request.coordinator_node_id,
                 &request.target_node_id,
                 &request.target_session_id,
@@ -1086,9 +1084,7 @@ mod tests {
                 10_121,
                 now,
             )
-            .is_err()
-        );
+            .is_err());
         assert_eq!(book.reserved_bytes(), 512);
     }
-
 }
