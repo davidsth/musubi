@@ -1281,8 +1281,7 @@ async fn stage_shards(
         stage_port,
         parallelism
     );
-    let outcomes =
-        shard_stage::send_to_workers(jobs, &record, &key, parallelism).await?;
+    let outcomes = shard_stage::send_to_workers(jobs, &record, &key, parallelism).await?;
     for outcome in outcomes {
         match outcome.result {
             Ok(reply) => println!(
