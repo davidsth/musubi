@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    io::Read,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -187,6 +188,14 @@ impl ShardStageRequest {
             );
         }
 
+        let pretty_manifest = serde_json::to_vec_pretty(&self.manifest)?;
+        if pretty_manifest.len() > shard::MAX_SHARD_MANIFEST_BYTES {
+            bail!("pretty-printed shard manifest exceeds the worker's manifest size limit");
+        }
+        let encoded_lease = serde_json::to_vec(&self.lease)?;
+        if encoded_lease.len() as u64 > allocation::MAX_LEASE_FILE_BYTES {
+            bail!("allocation lease in shard-stage request exceeds its size limit");
+        }
         let encoded = serde_json::to_vec(self)?;
         if encoded.len() > MAX_REQUEST_FRAME_BYTES {
             bail!("shard-stage request exceeds the bounded metadata frame size");
@@ -352,21 +361,52 @@ async fn serve_connection(
                 )
                 .await;
             }
+        } else if manifest_exists && !artifact_exists {
+            let recovery_manifest = manifest_path.clone();
+            let recovery_artifact = artifact_path.clone();
+            let expected = request.manifest.clone();
+            let recovered = tokio::task::spawn_blocking(move || {
+                recover_orphan_manifest(
+                    &recovery_manifest,
+                    &recovery_artifact,
+                    &expected,
+                )
+            })
+            .await
+            .context("joining orphan shard-manifest recovery task")?;
+            if matches!(recovered, Ok(true)) {
+                // The exact crash-left sidecar has been removed. Continue with
+                // a fresh transfer and the normal digest/lease verification.
+            } else {
+                return send_status(
+                    &mut stream,
+                    &request,
+                    node_id,
+                    session_id,
+                    key,
+                    ShardStageStatus::Rejected,
+                    Some("orphan shard manifest could not be safely recovered".into()),
+                    None,
+                    None,
+                )
+                .await;
+            }
+        } else {
+            // An artifact without its sidecar may come from an older payload-first
+            // publication attempt. Never overwrite or trust it automatically.
+            return send_status(
+                &mut stream,
+                &request,
+                node_id,
+                session_id,
+                key,
+                ShardStageStatus::Rejected,
+                Some("worker shard destination exists but does not match this lease and manifest".into()),
+                None,
+                None,
+            )
+            .await;
         }
-        return send_status(
-            &mut stream,
-            &request,
-            node_id,
-            session_id,
-            key,
-            ShardStageStatus::Rejected,
-            Some(
-                "worker shard destination exists but does not match this lease and manifest".into(),
-            ),
-            None,
-            None,
-        )
-        .await;
     }
 
     let temporary_dir = shard_dir.join(format!(".aitp-shard-stage-{}.tmp", Uuid::new_v4()));
@@ -617,17 +657,65 @@ async fn receive_payload(
     Ok(())
 }
 
+
+/// Remove a crash-left manifest only when it is exactly the manifest expected for
+/// this request and the corresponding artifact is still absent. This repairs the
+/// manifest-first publication window without accepting or replacing foreign files.
+fn recover_orphan_manifest(
+    manifest_path: &Path,
+    artifact_path: &Path,
+    expected: &GgufShardManifest,
+) -> Result<bool> {
+    match std::fs::symlink_metadata(artifact_path) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("checking shard artifact during recovery"),
+    }
+
+    let metadata = std::fs::symlink_metadata(manifest_path)
+        .context("inspecting orphan shard manifest")?;
+    if !metadata.file_type().is_file()
+        || metadata.len() == 0
+        || metadata.len() > shard::MAX_SHARD_MANIFEST_BYTES as u64
+    {
+        bail!("orphan shard manifest is not a bounded regular file");
+    }
+    let mut file = shard::open_regular_file_no_follow(manifest_path)?;
+    let mut encoded = Vec::with_capacity(metadata.len() as usize);
+    file.take((shard::MAX_SHARD_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut encoded)?;
+    if encoded.len() > shard::MAX_SHARD_MANIFEST_BYTES {
+        bail!("orphan shard manifest exceeds its size limit");
+    }
+    let existing: GgufShardManifest =
+        serde_json::from_slice(&encoded).context("decoding orphan shard manifest")?;
+    existing.validate()?;
+    if &existing != expected {
+        bail!("orphan shard manifest does not match this allocation and worker request");
+    }
+
+    // Recheck immediately before unlinking. The service serializes uploads per
+    // worker process; this also avoids deleting a sidecar if an artifact appeared.
+    match std::fs::symlink_metadata(artifact_path) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("rechecking shard artifact during recovery"),
+    }
+    std::fs::remove_file(manifest_path).context("removing verified orphan shard manifest")?;
+    Ok(true)
+}
+
 fn publish_no_overwrite(
     source_artifact: &Path,
     source_manifest: &Path,
     final_artifact: &Path,
     final_manifest: &Path,
 ) -> Result<()> {
-    std::fs::hard_link(source_artifact, final_artifact)
-        .context("publishing shard artifact without overwriting an existing file")?;
-    if let Err(error) = std::fs::hard_link(source_manifest, final_manifest) {
-        let _ = std::fs::remove_file(final_artifact);
-        return Err(error).context("publishing shard manifest without overwriting an existing file");
+    std::fs::hard_link(source_manifest, final_manifest)
+        .context("publishing shard manifest without overwriting an existing file")?;
+    if let Err(error) = std::fs::hard_link(source_artifact, final_artifact) {
+        let _ = std::fs::remove_file(final_manifest);
+        return Err(error).context("publishing shard artifact without overwriting an existing file");
     }
     Ok(())
 }
@@ -1008,6 +1096,74 @@ mod tests {
             manifest,
             auth_tag: Vec::new(),
         }
+    }
+
+
+    #[test]
+    fn orphan_manifest_recovery_removes_only_the_exact_sidecar() {
+        let request = sample_request();
+        let root = std::env::temp_dir().join(format!("aitp-orphan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest_path = root.join("manifest.json");
+        let artifact_path = root.join(&request.manifest.shard_file);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&request.manifest).unwrap(),
+        )
+        .unwrap();
+
+        assert!(recover_orphan_manifest(
+            &manifest_path,
+            &artifact_path,
+            &request.manifest
+        )
+        .unwrap());
+        assert!(!manifest_path.exists());
+        assert!(!artifact_path.exists());
+
+        let mut mismatched = request.manifest.clone();
+        mismatched.shard_sha256 = "c".repeat(64);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&mismatched).unwrap(),
+        )
+        .unwrap();
+        assert!(recover_orphan_manifest(
+            &manifest_path,
+            &artifact_path,
+            &request.manifest
+        )
+        .is_err());
+        assert!(manifest_path.exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphan_manifest_recovery_refuses_an_artifact_or_symlink() {
+        let request = sample_request();
+        let root = std::env::temp_dir().join(format!("aitp-orphan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest_path = root.join("manifest.json");
+        let artifact_path = root.join(&request.manifest.shard_file);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&request.manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&artifact_path, b"present").unwrap();
+
+        assert!(!recover_orphan_manifest(
+            &manifest_path,
+            &artifact_path,
+            &request.manifest
+        )
+        .unwrap());
+        assert!(manifest_path.exists());
+
+        std::fs::remove_file(&artifact_path).unwrap();
+        std::fs::remove_file(&manifest_path).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
