@@ -321,7 +321,22 @@ async fn serve_connection(
             .await
             .context("joining existing shard verification task")?;
             if matches!(existing, Ok(true)) {
-                authorize_request(&request, node_id, session_id, &allocation_book).await?;
+                if let Err(error) =
+                    authorize_request(&request, node_id, session_id, &allocation_book).await
+                {
+                    return send_status(
+                        &mut stream,
+                        &request,
+                        node_id,
+                        session_id,
+                        key,
+                        ShardStageStatus::Rejected,
+                        Some(format!("allocation lease is no longer active: {error:#}")),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
                 return send_status(
                     &mut stream,
                     &request,

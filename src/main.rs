@@ -1184,7 +1184,7 @@ async fn stage_shards(
         .filter(|target| {
             node_filter
                 .as_deref()
-                .map(|id| id == target.node_id)
+                .map(|id| id == target.node_id.as_str())
                 .unwrap_or(true)
         })
         .collect();
@@ -1840,6 +1840,9 @@ async fn run_node(
     }
     if stage_bind.port() == 0 || shard_stage_bind.port() == 0 {
         bail!("model-stage and shard-stage TCP ports must be nonzero");
+    }
+    if stage_bind.port() == shard_stage_bind.port() {
+        bail!("full-model staging and shard staging must use different TCP ports");
     }
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
