@@ -1215,6 +1215,7 @@ async fn stage_shards(
     );
     let mut jobs = Vec::with_capacity(targets.len());
     let mut failures = Vec::new();
+    let mut manifest_batch_bytes = 0usize;
 
     // Verify every local shard before contacting any worker. This avoids starting a
     // partial rollout when one assigned artifact is missing, stale, or corrupted.
@@ -1260,6 +1261,13 @@ async fn stage_shards(
                 continue;
             }
         };
+        manifest_batch_bytes = shard_stage::add_manifest_batch_bytes(
+            manifest_batch_bytes,
+            &artifact.manifest,
+        )
+        .with_context(|| {
+            format!("checking aggregate shard metadata size for worker {}", target.node_id)
+        })?;
         let stage_address = SocketAddr::new(control_address.ip(), stage_port);
         jobs.push((stage_address, artifact.shard_path, artifact.manifest));
     }
