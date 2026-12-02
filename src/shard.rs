@@ -25,7 +25,7 @@ use uuid::Uuid;
 const GGUF_HEADER_BYTES: u64 = 24;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 const MAX_SHARD_TARGETS: usize = 256;
-const MAX_SHARD_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_SHARD_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
 const ARTIFACT_KIND: &str = "aitp_gguf_layer_shard";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -436,7 +436,7 @@ fn ensure_real_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn open_regular_file_no_follow(path: &Path) -> Result<File> {
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> Result<File> {
     let path_metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspecting file {}", path.display()))?;
     if !path_metadata.file_type().is_file() {

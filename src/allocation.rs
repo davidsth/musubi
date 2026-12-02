@@ -245,6 +245,44 @@ impl NodeAllocationBook {
         Ok(())
     }
 
+    /// Authorize a partial-GGUF shard against the exact active logical reservation.
+    /// This additionally checks the reserved tensor bytes and wall-clock expiry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_shard_stage(
+        &mut self,
+        coordinator_node_id: &str,
+        node_id: &str,
+        session_id: &str,
+        lease_id: &str,
+        model_sha256: &str,
+        first_layer: Option<u64>,
+        end_layer_exclusive: Option<u64>,
+        reserved_bytes: u64,
+        expires_at_unix: u64,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        self.authorize_model_stage(
+            coordinator_node_id,
+            node_id,
+            session_id,
+            lease_id,
+            model_sha256,
+            first_layer,
+            end_layer_exclusive,
+            now,
+        )?;
+        let Some(active) = self.active.get(lease_id) else {
+            return Err("allocation lease is not active");
+        };
+        if active.request.reserved_bytes != reserved_bytes {
+            return Err("shard byte reservation does not match the active allocation lease");
+        }
+        if active.request.expires_at_unix != expires_at_unix {
+            return Err("shard lease expiry does not match the active allocation lease");
+        }
+        Ok(())
+    }
+
     /// Expire monotonic lease deadlines and old replay tombstones.
     pub fn expire(&mut self, now: Instant) -> usize {
         let expired: Vec<String> = self
@@ -987,4 +1025,61 @@ mod tests {
             )
             .is_err());
     }
+    #[test]
+    fn shard_staging_authorization_matches_exact_reserved_bytes_and_expiry() {
+        let key = [0x4c; 32];
+        let now = Instant::now();
+        let lease_id = "00000000-0000-4000-8000-000000000012";
+        let request = signed_prepare(&key, lease_id, 512, 10_120);
+        let mut book = NodeAllocationBook::default();
+        book.prepare(
+            &request,
+            &request.target_node_id,
+            &request.target_session_id,
+            &key,
+            1024,
+            now,
+            10_000,
+        )
+        .unwrap();
+
+        assert!(book.authorize_shard_stage(
+            &request.coordinator_node_id,
+            &request.target_node_id,
+            &request.target_session_id,
+            lease_id,
+            &request.model_sha256,
+            request.first_layer,
+            request.end_layer_exclusive,
+            512,
+            10_120,
+            now,
+        ).is_ok());
+        assert!(book.authorize_shard_stage(
+            &request.coordinator_node_id,
+            &request.target_node_id,
+            &request.target_session_id,
+            lease_id,
+            &request.model_sha256,
+            request.first_layer,
+            request.end_layer_exclusive,
+            511,
+            10_120,
+            now,
+        ).is_err());
+        assert!(book.authorize_shard_stage(
+            &request.coordinator_node_id,
+            &request.target_node_id,
+            &request.target_session_id,
+            lease_id,
+            &request.model_sha256,
+            request.first_layer,
+            request.end_layer_exclusive,
+            512,
+            10_121,
+            now,
+        ).is_err());
+        assert_eq!(book.reserved_bytes(), 512);
+    }
+
 }

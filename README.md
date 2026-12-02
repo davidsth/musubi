@@ -380,3 +380,25 @@ The manager's UDP registration and heartbeat messages, allocation-lease prepare/
 ## License
 
 MIT
+
+
+## Authenticated partial-GGUF shard staging v0.23
+
+After generating and locally verifying worker-specific partial GGUF files, transfer only each worker's assigned shard:
+
+    cargo run --release -- stage-shards \
+      --lease model-lease.json \
+      --shard-dir ./aitp-shards
+
+To retry or stage one worker only:
+
+    cargo run --release -- stage-shards \
+      --lease model-lease.json \
+      --shard-dir ./aitp-shards \
+      --node-id WORKER_UUID
+
+Managed workers run a separate shard-staging TCP listener on \`0.0.0.0:9005\` by default. Override it with \`node --shard-stage-bind\` and pass the matching \`stage-shards --stage-port\` value. The worker stores received partial GGUF files under \`AITP_SHARD_DIR\` (default \`aitp-models/shards\`). Allow this TCP port only on the trusted cluster LAN.
+
+The coordinator re-verifies each local shard against the saved allocation lease before sending it. Each request carries the complete lease and shard manifest under an HMAC-SHA256 signature, bound to a fresh request UUID, the coordinator identity, target worker process session, shard digest, and exact byte length. The worker checks the authenticated request against its own active reservation, receives the exact declared byte count with a bounded 1 MiB buffer, checks SHA-256, writes the manifest, reparses the GGUF shard through the existing verifier, rechecks the live reservation, and publishes the artifact and sidecar without overwriting existing files. A repeated completed transfer is accepted only when the existing artifact and manifest verify against the same lease.
+
+The new TCP service is independent of the v9 UDP control plane, the fixed 32-byte UDP tensor data-plane header, and the full-model TCP staging service on port 9004. It handles one shard upload at a time. There is no resumable transfer or automatic lease renewal yet; all selected shards must finish before the logical lease expires (maximum current TTL: 300 seconds). HMAC provides authentication and integrity, not confidentiality; shard bytes and model metadata are not encrypted. This feature transfers partial GGUF artifacts only; it does not load them into llama.cpp or execute inference.

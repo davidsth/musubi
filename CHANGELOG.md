@@ -235,3 +235,13 @@
 - Added chunked UDP file/tensor-stand-in transfers.
 - Added per-chunk CRC32 checks, acknowledgments, retries, and a final transfer confirmation.
 - Added sender and receiver CLI commands.
+
+
+## [0.23.0] - Authenticated GGUF shard staging
+
+- Added a dedicated TCP shard-staging listener (default port 9005), separate from the full-model staging listener, UDP control plane, and fixed 32-byte UDP tensor data plane.
+- Added \`stage-shards\` to locally verify worker-specific GGUF shards, authenticate the complete lease/manifest/request binding with HMAC-SHA256, and stream only the selected shard to its assigned worker.
+- Workers validate coordinator, worker process session, layer range, exact reserved bytes and lease expiry against the active in-memory allocation; received artifacts are SHA-256 checked, reparsed by the GGUF shard verifier, and published without overwriting existing files.
+- Added idempotent checks for already-staged matching artifacts and tests for request authentication, lease/manifest tampering, expired leases, and exact reservation checks.
+- Bulk shard transfers use bounded TCP streaming with a 1 MiB buffer and idle timeouts. No inference runtime or remote code execution was added.
+- No change to UDP control protocol v9 or the fixed 32-byte tensor data-plane header.

@@ -4,3 +4,4 @@ target/
 .DS_Store
 aitp-tensors/
 *.json.*.part
+aitp-models/shards/

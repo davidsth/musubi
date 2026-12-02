@@ -9,6 +9,7 @@ mod planner;
 mod protocol;
 mod runtime;
 mod shard;
+mod shard_stage;
 mod storage;
 mod tensor;
 mod tensor_transfer;
@@ -129,6 +130,9 @@ enum Command {
         /// Dedicated TCP listener for lease-bound GGUF artifact staging.
         #[arg(long, default_value = "0.0.0.0:9004")]
         stage_bind: SocketAddr,
+        /// Dedicated TCP listener for authenticated partial-GGUF shard staging.
+        #[arg(long, default_value = "0.0.0.0:9005")]
+        shard_stage_bind: SocketAddr,
     },
     /// Discover AITP nodes using IPv4 UDP broadcast.
     Discover {
@@ -250,6 +254,21 @@ enum Command {
         #[arg(long)]
         manifest: PathBuf,
     },
+    /// Transfer only each assigned, locally verified GGUF layer shard to its worker.
+    StageShards {
+        /// Saved allocation lease produced by reserve-plan.
+        #[arg(long)]
+        lease: PathBuf,
+        /// Directory containing shard files and manifests produced by shard-gguf.
+        #[arg(long, default_value = "aitp-shards")]
+        shard_dir: PathBuf,
+        /// Optional target worker UUID; omit to stage every assigned shard.
+        #[arg(long)]
+        node_id: Option<String>,
+        /// Worker shard-stage TCP port.
+        #[arg(long, default_value_t = shard_stage::DEFAULT_SHARD_STAGE_PORT)]
+        stage_port: u16,
+    },
     /// Run a cluster manager that authenticates node registrations and heartbeats.
     Manager {
         #[arg(long, default_value = "0.0.0.0:9002")]
@@ -293,7 +312,19 @@ async fn main() -> Result<()> {
             manager,
             heartbeat_ms,
             stage_bind,
-        } => run_node(bind, data_port, name, manager, heartbeat_ms, stage_bind).await,
+            shard_stage_bind,
+        } => {
+            run_node(
+                bind,
+                data_port,
+                name,
+                manager,
+                heartbeat_ms,
+                stage_bind,
+                shard_stage_bind,
+            )
+            .await
+        }
         Command::Discover { target, wait_ms } => {
             discover(target, Duration::from_millis(wait_ms)).await
         }
@@ -338,6 +369,9 @@ async fn main() -> Result<()> {
             node_id,
         } => shard_gguf(lease, model, output_dir, node_id).await,
         Command::VerifyShard { lease, manifest } => verify_shard(lease, manifest).await,
+        Command::StageShards { lease, shard_dir, node_id, stage_port } => {
+            stage_shards(lease, shard_dir, node_id, stage_port).await
+        }
         Command::Manager {
             bind,
             timeout_ms,
@@ -1119,6 +1153,140 @@ async fn stage_model(
     Ok(())
 }
 
+async fn stage_shards(
+    lease_path: PathBuf,
+    shard_dir: PathBuf,
+    node_filter: Option<String>,
+    stage_port: u16,
+) -> Result<()> {
+    if stage_port == 0 {
+        bail!("shard-stage TCP port must be nonzero");
+    }
+    let key = auth::cluster_key_from_env()?.context(
+        "set AITP_CLUSTER_KEY to the same 32+ byte secret used by the manager and workers",
+    )?;
+    let record = allocation::load_lease_record(&lease_path)?;
+    if record.expires_at_unix <= allocation::unix_now()? {
+        bail!("allocation lease has expired; create a fresh placement and reservation");
+    }
+    if record.coordinator_node_id != persistent_node_id()? {
+        bail!("allocation lease belongs to a different coordinator node identity");
+    }
+    if let Some(node_id) = node_filter.as_deref() {
+        if uuid::Uuid::parse_str(node_id).is_err() {
+            bail!("--node-id must be a worker UUID");
+        }
+    }
+
+    let targets: Vec<_> = record
+        .targets
+        .iter()
+        .filter(|target| {
+            node_filter
+                .as_deref()
+                .map(|id| id == target.node_id)
+                .unwrap_or(true)
+        })
+        .collect();
+    if targets.is_empty() {
+        match node_filter {
+            Some(node_id) => bail!("node {node_id} is not assigned by this lease"),
+            None => bail!("allocation lease contains no shard targets"),
+        }
+    }
+
+    println!(
+        "Staging locally verified GGUF layer shards to {} worker(s) over TCP port {}.",
+        targets.len(),
+        stage_port
+    );
+    let mut failures = Vec::new();
+    for target in targets {
+        let manifest_path = shard_dir.join(shard_stage::manifest_filename(
+            &record.lease_id,
+            &target.node_id,
+        ));
+        let lease_for_verify = record.clone();
+        let manifest_for_verify = manifest_path.clone();
+        let artifact = match tokio::task::spawn_blocking(move || {
+            shard::verify_shard_artifact(&manifest_for_verify, &lease_for_verify)
+        })
+        .await
+        .context("joining local shard verification task")?
+        {
+            Ok(artifact) => artifact,
+            Err(error) => {
+                failures.push(format!(
+                    "{}: local shard verification failed: {error:#}",
+                    target.node_id
+                ));
+                continue;
+            }
+        };
+
+        if artifact.manifest.node_id != target.node_id
+            || artifact.manifest.node_session_id != target.node_session_id
+        {
+            failures.push(format!(
+                "{}: local shard targets a different worker session",
+                target.node_id
+            ));
+            continue;
+        }
+        let control_address: SocketAddr = match target.address.parse() {
+            Ok(address) => address,
+            Err(error) => {
+                failures.push(format!("{}: invalid worker address: {error}", target.node_id));
+                continue;
+            }
+        };
+        let stage_address = SocketAddr::new(control_address.ip(), stage_port);
+        match shard_stage::send_to_worker(
+            stage_address,
+            &artifact.shard_path,
+            &record,
+            &artifact.manifest,
+            &key,
+        )
+        .await
+        {
+            Ok(reply) => println!(
+                "{:?}: node {} at {} | {} | {:.2} MiB | lease {}",
+                reply.status,
+                reply.node_id,
+                stage_address,
+                reply.artifact_file.as_deref().unwrap_or("no artifact"),
+                reply.shard_bytes as f64 / 1024.0_f64.powi(2),
+                reply.lease_id
+            ),
+            Err(error) => {
+                eprintln!(
+                    "FAILED: node {} at {} | {error:#}",
+                    target.node_id, stage_address
+                );
+                failures.push(format!(
+                    "{} at {}: {error:#}",
+                    target.node_id, stage_address
+                ));
+            }
+        }
+        if record.expires_at_unix <= allocation::unix_now()? {
+            failures.push("allocation lease expired during shard staging".into());
+            break;
+        }
+    }
+
+    if !failures.is_empty() {
+        bail!(
+            "GGUF shard staging failed on {} target(s): {}",
+            failures.len(),
+            failures.join("; ")
+        );
+    }
+    println!("All selected GGUF shards were verified and published on their assigned workers.");
+    Ok(())
+}
+
 fn inspect_gguf(input: PathBuf, tensor_limit: usize) -> Result<()> {
     if tensor_limit > 128 {
         bail!("--tensor-limit may not exceed 128");
@@ -1660,6 +1828,7 @@ async fn run_node(
     manager: Option<SocketAddr>,
     heartbeat_ms: u64,
     stage_bind: SocketAddr,
+    shard_stage_bind: SocketAddr,
 ) -> Result<()> {
     let cluster_key = auth::cluster_key_from_env()?;
     if manager.is_some() && cluster_key.is_none() {
@@ -1669,8 +1838,8 @@ async fn run_node(
     if data_port == 0 {
         bail!("data port must be nonzero");
     }
-    if stage_bind.port() == 0 {
-        bail!("model-stage TCP port must be nonzero");
+    if stage_bind.port() == 0 || shard_stage_bind.port() == 0 {
+        bail!("model-stage and shard-stage TCP ports must be nonzero");
     }
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
@@ -1680,6 +1849,7 @@ async fn run_node(
         let key = cluster_key
             .clone()
             .context("managed model staging requires AITP_CLUSTER_KEY")?;
+        let shard_key = key.clone();
         let listener = TcpListener::bind(stage_bind)
             .await
             .with_context(|| format!("binding lease-bound GGUF staging listener {stage_bind}"))?;
@@ -1702,6 +1872,29 @@ async fn run_node(
             }
         });
         println!("Lease-bound GGUF staging TCP listener active on {stage_bind}");
+
+        let shard_listener = TcpListener::bind(shard_stage_bind)
+            .await
+            .with_context(|| format!("binding authenticated GGUF shard staging listener {shard_stage_bind}"))?;
+        let shard_book = allocation_book.clone();
+        let shard_node_id = node_id.clone();
+        let shard_session_id = session_id.clone();
+        let shard_directory = shard_stage::configured_shard_dir();
+        tokio::spawn(async move {
+            if let Err(error) = shard_stage::run_listener(
+                shard_listener,
+                shard_node_id,
+                shard_session_id,
+                shard_key,
+                shard_book,
+                shard_directory,
+            )
+            .await
+            {
+                eprintln!("AITP GGUF shard staging listener stopped: {error:#}");
+            }
+        });
+        println!("Authenticated partial-GGUF shard staging TCP listener active on {shard_stage_bind}");
     }
     if let Some(key) = cluster_key.clone() {
         let data_bind = SocketAddr::new(bind.ip(), data_port);
