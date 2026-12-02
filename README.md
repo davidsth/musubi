@@ -382,7 +382,7 @@ The manager's UDP registration and heartbeat messages, allocation-lease prepare/
 MIT
 
 
-## Authenticated partial-GGUF shard staging v0.23
+## Authenticated partial-GGUF shard staging v0.24
 
 After generating and locally verifying worker-specific partial GGUF files, transfer only each worker's assigned shard:
 
