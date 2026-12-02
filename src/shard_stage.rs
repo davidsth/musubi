@@ -423,14 +423,15 @@ async fn serve_connection(
             return Err(error.into());
         }
     };
-    if let Err(error) = manifest_output
-        .write_all(&encoded_manifest)
-        .await
-        .and_then(|_| async { manifest_output.sync_all().await }.await)
-    {
+    if let Err(error) = manifest_output.write_all(&encoded_manifest).await {
         drop(manifest_output);
         let _ = fs::remove_dir_all(&temporary_dir).await;
-        return Err(error).context("writing and syncing received shard manifest");
+        return Err(error).context("writing received shard manifest");
+    }
+    if let Err(error) = manifest_output.sync_all().await {
+        drop(manifest_output);
+        let _ = fs::remove_dir_all(&temporary_dir).await;
+        return Err(error).context("syncing received shard manifest");
     }
     drop(manifest_output);
 
