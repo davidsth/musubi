@@ -182,7 +182,9 @@ impl ShardStageRequest {
             || (layer_start.is_some() && !has_layer_tensor)
             || (layer_start.is_none() && !has_non_layer_tensor)
         {
-            bail!("shard tensor inventory does not match the worker's reserved bytes and layer range");
+            bail!(
+                "shard tensor inventory does not match the worker's reserved bytes and layer range"
+            );
         }
 
         let encoded = serde_json::to_vec(self)?;
@@ -358,7 +360,9 @@ async fn serve_connection(
             session_id,
             key,
             ShardStageStatus::Rejected,
-            Some("worker shard destination exists but does not match this lease and manifest".into()),
+            Some(
+                "worker shard destination exists but does not match this lease and manifest".into(),
+            ),
             None,
             None,
         )
@@ -368,7 +372,9 @@ async fn serve_connection(
     let temporary_dir = shard_dir.join(format!(".aitp-shard-stage-{}.tmp", Uuid::new_v4()));
     fs::create_dir(&temporary_dir)
         .await
-        .with_context(|| format!("creating temporary shard directory {}", temporary_dir.display()))?;
+        .with_context(|| {
+            format!("creating temporary shard directory {}", temporary_dir.display())
+        })?;
     let temporary_artifact = temporary_dir.join(&request.manifest.shard_file);
     let mut output = match OpenOptions::new()
         .write(true)
@@ -467,7 +473,9 @@ async fn serve_connection(
             session_id,
             key,
             ShardStageStatus::Rejected,
-            Some("received shard failed structural, digest, manifest, or lease verification".into()),
+            Some(
+                "received shard failed structural, digest, manifest, or lease verification".into(),
+            ),
             None,
             None,
         )
@@ -518,7 +526,9 @@ async fn serve_connection(
             session_id,
             key,
             ShardStageStatus::Rejected,
-            Some("worker could not publish the verified shard without overwriting an artifact".into()),
+            Some(
+                "worker could not publish the verified shard without overwriting an artifact".into(),
+            ),
             None,
             None,
         )
@@ -697,7 +707,9 @@ pub async fn send_to_worker(
             ready.reason.as_deref().unwrap_or("no reason supplied")
         ),
         ShardStageStatus::Ready => {}
-        ShardStageStatus::Complete => bail!("worker returned COMPLETE before receiving shard bytes"),
+        ShardStageStatus::Complete => {
+            bail!("worker returned COMPLETE before receiving shard bytes")
+        }
     }
 
     let mut remaining = request.shard_bytes;

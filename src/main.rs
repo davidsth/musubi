@@ -1878,7 +1878,9 @@ async fn run_node(
 
         let shard_listener = TcpListener::bind(shard_stage_bind)
             .await
-            .with_context(|| format!("binding authenticated GGUF shard staging listener {shard_stage_bind}"))?;
+            .with_context(|| {
+                format!("binding authenticated GGUF shard staging listener {shard_stage_bind}")
+            })?;
         let shard_book = allocation_book.clone();
         let shard_node_id = node_id.clone();
         let shard_session_id = session_id.clone();
@@ -1897,7 +1899,9 @@ async fn run_node(
                 eprintln!("AITP GGUF shard staging listener stopped: {error:#}");
             }
         });
-        println!("Authenticated partial-GGUF shard staging TCP listener active on {shard_stage_bind}");
+        println!(
+            "Authenticated partial-GGUF shard staging TCP listener active on {shard_stage_bind}"
+        );
     }
     if let Some(key) = cluster_key.clone() {
         let data_bind = SocketAddr::new(bind.ip(), data_port);
