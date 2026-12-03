@@ -1261,13 +1261,14 @@ async fn stage_shards(
                 continue;
             }
         };
-        manifest_batch_bytes = shard_stage::add_manifest_batch_bytes(
-            manifest_batch_bytes,
-            &artifact.manifest,
-        )
-        .with_context(|| {
-            format!("checking aggregate shard metadata size for worker {}", target.node_id)
-        })?;
+        manifest_batch_bytes =
+            shard_stage::add_manifest_batch_bytes(manifest_batch_bytes, &artifact.manifest)
+                .with_context(|| {
+                    format!(
+                        "checking aggregate shard metadata size for worker {}",
+                        target.node_id
+                    )
+                })?;
         let stage_address = SocketAddr::new(control_address.ip(), stage_port);
         jobs.push((stage_address, artifact.shard_path, artifact.manifest));
     }
