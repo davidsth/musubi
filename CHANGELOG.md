@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.25.0 — Define authenticated inter-worker activation envelopes
+
+- Added a typed activation metadata envelope binding one intermediate tensor to an inference request, sender/receiver node identities and process sessions, sequence number, transformer layer index, exact tensor descriptor, payload length, and SHA-256 digest.
+- Added HMAC-SHA256 signing and verification over deterministic serialized envelope fields; receiver identity/session and request metadata are covered by the signature.
+- Enforces metadata size, identifier, digest, sequence, descriptor-size, payload-size, and distinct-worker-session limits before a future data channel accepts a frame.
+- Added tests for valid signatures, wrong keys, metadata tampering, zero sequence, descriptor-length mismatch, malformed digests, and same-session routing.
+- This is the authenticated activation-frame contract only. It does not yet open sockets, stream activation bytes, execute model layers, or claim distributed inference. Existing UDP data-plane header and control-plane message schema remain unchanged.
+
+# Changelog
+
 ## v0.24.0 — Add bounded concurrent GGUF shard staging
 
 - Added coordinator-side shard transfer fan-out with a bounded 1–8 concurrency limit (default 2), using the existing authenticated TCP shard-staging protocol.
