@@ -1,3 +1,4 @@
+pub mod activation;
 mod allocation;
 mod auth;
 mod control;
