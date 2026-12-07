@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   format:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
