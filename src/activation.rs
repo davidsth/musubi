@@ -73,7 +73,10 @@ impl ActivationEnvelope {
             bail!("activation payload length does not match the bounded tensor descriptor");
         }
         if self.payload_sha256.len() != 64
-            || !self.payload_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !self
+                .payload_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             bail!("activation payload SHA-256 must be 64 hexadecimal characters");
         }
@@ -108,6 +111,49 @@ impl ActivationEnvelope {
     }
 }
 
+/// Bounded in-memory replay protection for one active worker process lifetime.
+/// Call `accept` only after HMAC, recipient, and payload digest verification.
+/// A restart resets this state; callers must bind it to the current worker session.
+#[derive(Debug, Default)]
+pub struct ActivationReplayGuard {
+    highest_by_sender_session: std::collections::HashMap<(String, String), u64>,
+}
+
+impl ActivationReplayGuard {
+    pub const MAX_TRACKED_SESSIONS: usize = 4096;
+
+    /// Accepts strictly increasing sequences per sender node/process session.
+    /// Unknown sessions are rejected at capacity rather than evicting replay state.
+    pub fn accept(&mut self, envelope: &ActivationEnvelope) -> Result<()> {
+        if envelope.sequence == 0 {
+            bail!("activation sequence must be nonzero");
+        }
+        let key = (
+            envelope.sender_node_id.clone(),
+            envelope.sender_session_id.clone(),
+        );
+        match self.highest_by_sender_session.get_mut(&key) {
+            Some(highest) if envelope.sequence > *highest => {
+                *highest = envelope.sequence;
+                Ok(())
+            }
+            Some(_) => bail!("activation sequence is stale or replayed"),
+            None if self.highest_by_sender_session.len() >= Self::MAX_TRACKED_SESSIONS => {
+                bail!("activation replay table is full")
+            }
+            None => {
+                self.highest_by_sender_session
+                    .insert(key, envelope.sequence);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn tracked_sessions(&self) -> usize {
+        self.highest_by_sender_session.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +183,53 @@ mod tests {
             payload_sha256: "ab".repeat(32),
             auth_tag: Vec::new(),
         }
+    }
+
+    #[test]
+    fn replay_guard_requires_monotonic_sequence_per_process_session() {
+        let mut guard = ActivationReplayGuard::default();
+        let mut first = envelope();
+        first.sequence = 4;
+        guard.accept(&first).unwrap();
+        assert!(guard.accept(&first).is_err());
+        let mut stale = first.clone();
+        stale.sequence = 3;
+        assert!(guard.accept(&stale).is_err());
+        let mut next = first.clone();
+        next.sequence = 5;
+        guard.accept(&next).unwrap();
+
+        let mut restarted = next.clone();
+        restarted.sender_session_id = "new-process-session".into();
+        restarted.sequence = 1;
+        guard.accept(&restarted).unwrap();
+        assert_eq!(guard.tracked_sessions(), 2);
+    }
+
+    #[test]
+    fn replay_guard_fails_closed_at_session_capacity() {
+        let mut guard = ActivationReplayGuard::default();
+        for index in 0..ActivationReplayGuard::MAX_TRACKED_SESSIONS {
+            let mut value = envelope();
+            value.sender_node_id = format!("node-{index}");
+            value.sender_session_id = format!("session-{index}");
+            guard.accept(&value).unwrap();
+        }
+        let mut overflow = envelope();
+        overflow.sender_node_id = "overflow-node".into();
+        overflow.sender_session_id = "overflow-session".into();
+        assert!(guard.accept(&overflow).is_err());
+        assert_eq!(
+            guard.tracked_sessions(),
+            ActivationReplayGuard::MAX_TRACKED_SESSIONS
+        );
+    }
+
+    #[test]
+    fn digest_must_use_canonical_lowercase_hex() {
+        let mut value = envelope();
+        value.payload_sha256 = "AB".repeat(32);
+        assert!(value.validate().is_err());
     }
 
     #[test]

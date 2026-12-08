@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.26.0 — Bound activation replay state
+
+- Added a bounded in-memory replay guard keyed by sender node ID and worker process-session ID; accepts only strictly increasing activation sequence numbers.
+- Caps tracked sender sessions at 4,096 and fails closed at capacity instead of evicting replay history and reopening replay windows.
+- Documents that the guard must run only after envelope authentication, recipient/session validation, and payload digest verification; its lifetime must match the authenticated worker process session.
+- Requires canonical lowercase hexadecimal SHA-256 strings in activation envelopes.
+- Added tests for duplicate/stale sequence rejection, independent sequence spaces after worker restart, replay-table capacity, and digest canonicalization.
+- No wire-format change, network listener, model execution, or claim of distributed inference.
+
+
 ## v0.25.0 — Define authenticated inter-worker activation envelopes
 
 - Added a typed activation metadata envelope binding one intermediate tensor to an inference request, sender/receiver node identities and process sessions, sequence number, transformer layer index, exact tensor descriptor, payload length, and SHA-256 digest.
