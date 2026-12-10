@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.27.0 — Add bounded activation envelope framing
+
+- Added a four-byte big-endian length-prefixed JSON codec for activation metadata on the separate worker-to-worker TCP stream.
+- Rejects zero-length and over-limit frames before allocating the metadata buffer.
+- Receiver authenticates the HMAC and verifies the exact destination node and process session before returning metadata to the caller; payload bytes remain unread until these checks succeed.
+- Added async loopback tests for valid round-trip, oversized prefix, truncated metadata, wrong key, and wrong recipient.
+- Does not yet stream or publish activation payloads, implement socket listeners, or execute model layers. Existing UDP control/data protocols remain unchanged.
+
+# Changelog
+
 ## v0.26.0 — Bound activation replay state
 
 - Added a bounded in-memory replay guard keyed by sender node ID and worker process-session ID; accepts only strictly increasing activation sequence numbers.
