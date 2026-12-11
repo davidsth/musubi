@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.24.0 — Add bounded concurrent GGUF shard staging
+
+- Added coordinator-side shard transfer fan-out with a bounded 1–8 concurrency limit (default 2), using the existing authenticated TCP shard-staging protocol.
+- Validates every selected local shard and its lease/session/layer/reservation binding before starting any network transfer; a local preflight failure prevents a partial rollout.
+- Keeps each worker-specific request and signed receipt independently bound to the worker process session, allocation lease, shard digest, and exact byte length.
+- Collects each worker's outcome without allowing one unreachable or rejecting worker to prevent attempts to remaining workers; returns results in lease order.
+- Caps aggregate serialized shard-manifest metadata at 64 MiB per batch, in addition to the 256-worker and 8-transfer limits.
+- Keeps the worker listener serial so each node has one bounded shard writer at a time; concurrency is across different workers.
+- Adds tests for fan-out limits, duplicate-target rejection, empty batches, and a multi-chunk (>1 MiB) authenticated TCP transfer with signed receipt verification.
+- No JSON control-plane schema, TCP shard-stage frame, or fixed 32-byte UDP tensor data-plane wire-format changes. No inference runtime or arbitrary remote execution added.
+
+
+## v0.22.0 — Verify lease-bound GGUF layer shards
+
+- Added `verify-shard` to validate a generated shard before any network transfer.
+- Binds the sidecar manifest to the saved, unexpired allocation lease, coordinator, worker process session, and exact assigned layer range.
+- Revalidates the complete lease layer partition and checks that each tensor belongs to the worker's assigned range, non-layer tensor inventory matches the manifest, and tensor storage bytes equal the worker's logical reservation.
+- Opens the shard without following symbolic links/reparse points, verifies byte length and SHA-256 through the opened handle, reparses the GGUF container, and compares every tensor name, type, shape, relative offset, and storage length with the manifest.
+- Re-hashes the same opened file handle after parsing; rejects expired leases, mismatched manifests, altered payloads, and non-regular artifacts.
+- Adds round-trip, altered-manifest, altered-payload, wrong-lease, and Unix symbolic-link regression tests.
+- No network staging, runtime loading, or tensor/control-plane wire-format changes are included.
+
+
+## v0.21.0 — Generate lease-specific GGUF layer shards
+
+- Added an offline shard writer that preserves the source metadata block byte-for-byte, rebuilds aligned tensor descriptors, and copies only tensors assigned by each worker's contiguous layer range.
+- Validates the complete unexpired allocation lease, exact tensor-byte accounting, full layer coverage, worker/session identities, and single ownership of non-layer tensors before generating any shard.
+- Streams source ranges with a fixed 1 MiB buffer, hashes the source before and after generation through one no-follow handle, reparses each generated container, and records source/shard digests and tensor provenance in a per-worker manifest.
+- Adds `shard-gguf` and tests for structurally valid output, raw metadata preservation (including opaque tokenizer bytes), exact tensor payload bytes, digest mismatch, reservation mismatch, node filtering, symlink rejection, and idempotent retry of existing artifacts/manifests.
+- Re-checks lease expiry before publication and reuses a matching existing manifest without treating its original generation timestamp as a conflict.
+- Shards are partial GGUF containers for a future runtime adapter, not complete models for stock llama.cpp. No network staging, inference execution, or data-plane/control-plane wire changes are included.
+
+## v0.20.0 — Add bounded parallel GGUF staging
+
+- Added coordinator-side multi-worker TCP staging fan-out with a bounded 1–8 concurrency limit (default 2); requests remain independently authenticated and lease/session/layer-range bound.
+- Results are collected in placement order and reported per worker; one worker's connection or transfer error no longer prevents the coordinator from attempting the remaining selected workers.
+- Added tests for the concurrency limit and multi-worker artifact integrity across transfers larger than the 1 MiB copy buffer.
+- Added the `stage-model --parallelism` option and documented trade-offs for constrained LANs. Each worker still serves one upload at a time.
+- No control-plane schema, TCP staging frame, or fixed 32-byte UDP tensor data-plane wire-format changes; no model sharding or inference execution added.
+
+## v0.19.0 — Harden staged model file opens
+
+- Open coordinator source models and existing content-addressed worker artifacts without following symbolic links or Windows reparse points; validate and hash the opened file handle rather than reopening a path after a metadata check.
+- Added a Unix regression test proving that staged-model hash verification rejects symbolic-link paths.
+- Kept the JSON control plane, TCP staging protocol, and fixed 32-byte UDP tensor data-plane framing unchanged.
+
+## v0.18.0 — Add lease-bound GGUF artifact staging over TCP
+
+- Added a separate TCP model-staging service (default port 9004) for reliable, backpressured GGUF artifact delivery; the UDP control-plane schema v9 and fixed 32-byte tensor data-plane header are unchanged.
+- Added HMAC-SHA256 stage requests and signed receipts bound to coordinator identity, worker process session, active lease ID, request UUID, model basename, SHA-256, exact byte count, and assigned transformer-layer range.
+- Workers accept staging only when the exact allocation lease is active and re-check the lease before publication; mismatched coordinator, node/session, digest, or layer-range requests are rejected.
+- Streamed exact model bytes with a 1 MiB bounded buffer, per-read/write idle timeouts, a 256 GiB model-size ceiling, and SHA-256 verification on both ends.
+- Publish content-addressed `<sha256>.gguf` artifacts and per-lease JSON receipts only after full verification; interrupted uploads remove their temporary files, and already-verified artifacts are idempotently reused.
+- Added `stage-model` CLI and an optional `--node-id` filter; managed workers expose a dedicated `--stage-bind` listener. The complete GGUF is copied to each target at this stage; files are not yet sharded or loaded into llama.cpp.
+- Added tests for exact lease binding, signed request tampering, multi-chunk TCP staging, idempotent retry, and interrupted-upload cleanup.
+- Bound requests to the actual worker process identity, added a short unauthenticated-header timeout, and tested rejection when a lease is revoked during upload. Staging must complete within the active lease TTL (maximum 300 seconds); renewal/resume is deferred.
+- No arbitrary remote execution, model invocation, or UDP congestion-control claim added.
+
+## v0.17.0 — Add authenticated lease status inspection
+
+- Bumped the JSON control-plane schema to version 9; the fixed 32-byte tensor data-plane header and payload framing are unchanged.
+- Added HMAC-SHA256, read-only allocation-status queries and replies bound to the coordinator, target node/session, lease ID, and returned active/reserved/expiry state.
+- Added worker-side status lookup that reports a lease active only for the current worker process session and owning coordinator; stale-session queries report inactive without reviving or changing a lease.
+- Added the `lease-status` CLI command to inspect all nodes in a saved lease record, verifying replies and distinguishing active, inactive, stale-session, mismatched, and unreachable targets.
+- Added tests for control datagram bounds, query/reply authentication and field binding, active-session matching, and coordinator isolation.
+- No changes to the binary tensor data plane, lease mutation semantics, or remote execution surface; status queries are read-only.
+
+# Changelog
+
+## v0.16.0 — Add authenticated, expiring logical memory leases
+
+- Bumped the JSON control-plane schema to version 8; the fixed 32-byte tensor data-plane header and payload framing are unchanged.
+- Added HMAC-SHA256 allocation prepare/reply/release messages bound to the coordinator, target node, target process session, lease ID, GGUF SHA-256, layer range, byte count, and expiry.
+- Added a bounded worker-side lease book with 1–300 second TTLs, idempotent prepare/release, current-session checks, available-RAM admission, expiration, and replay tombstones.
+- Extended authenticated heartbeats with active reserved-memory totals; the manager dashboard and GGUF planner now report/use schedulable RAM after subtracting those reservations.
+- Added `reserve-plan` and `release-lease` CLI commands. The coordinator rechecks GGUF metadata, hashes the exact model file, persists recovery information before contacting workers, and attempts rollback if any worker rejects or times out.
+- Placement plans now carry the authenticated worker process-session IDs; stale plans are rejected by the lease command.
+- Added allocation message size, HMAC field-binding, lease accounting, idempotence, expiry, session-mismatch, overcommit, and replay tests.
+- Reservations are logical accounting only: no OS memory is pinned, no model weights are moved or loaded, and no inference work is executed. Manager inventory and worker leases remain in-memory.
+- No change to the binary tensor data plane, no arbitrary remote execution, and no claim of UDP congestion control or production reliability.
+
 ## v0.15.0 — Authenticate cluster-manager membership
 
 - Bumped the JSON control-plane schema to version 7; the fixed 32-byte tensor data-plane header is unchanged.
@@ -166,3 +247,13 @@
 - Added chunked UDP file/tensor-stand-in transfers.
 - Added per-chunk CRC32 checks, acknowledgments, retries, and a final transfer confirmation.
 - Added sender and receiver CLI commands.
+
+
+## [0.23.0] - Authenticated GGUF shard staging
+
+- Added a dedicated TCP shard-staging listener (default port 9005), separate from the full-model staging listener, UDP control plane, and fixed 32-byte UDP tensor data plane.
+- Added \`stage-shards\` to locally verify worker-specific GGUF shards, authenticate the complete lease/manifest/request binding with HMAC-SHA256, and stream only the selected shard to its assigned worker.
+- Workers validate coordinator, worker process session, layer range, exact reserved bytes and lease expiry against the active in-memory allocation; received artifacts are SHA-256 checked, reparsed by the GGUF shard verifier, and published without overwriting existing files.
+- Added idempotent checks for already-staged matching artifacts and tests for request authentication, lease/manifest tampering, expired leases, and exact reservation checks.
+- Bulk shard transfers use bounded TCP streaming with a 1 MiB buffer and idle timeouts. No inference runtime or remote code execution was added.
+- No change to UDP control protocol v9 or the fixed 32-byte tensor data-plane header.

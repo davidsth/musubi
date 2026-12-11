@@ -68,6 +68,9 @@ pub struct GgufModelSummary {
     pub version: u32,
     pub alignment: u32,
     pub data_offset: u64,
+    /// Byte offset immediately after the complete raw GGUF metadata block.
+    #[serde(skip)]
+    pub metadata_end: u64,
     pub architecture: Option<String>,
     pub model_name: Option<String>,
     pub model_basename: Option<String>,
@@ -158,7 +161,7 @@ pub fn configured_model_dir() -> PathBuf {
 }
 
 /// Inspect a GGUF file without reading its tensor payloads into memory.
-fn open_gguf_file(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn open_gguf_file(path: &Path) -> Result<std::fs::File> {
     let path_metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspecting GGUF path {}", path.display()))?;
     if !path_metadata.file_type().is_file() {
@@ -526,6 +529,9 @@ pub fn parse_reader<R: Read + Seek>(
         }
     }
 
+    // Preserve the end of the raw metadata block for byte-exact shard rebuilding.
+    let metadata_end = reader.stream_position()?;
+
     if !(8..=MAX_ALIGNMENT).contains(&alignment) || alignment % 8 != 0 {
         bail!(
             "GGUF alignment must be a multiple of 8 between 8 and {MAX_ALIGNMENT}, got {alignment}"
@@ -676,6 +682,7 @@ pub fn parse_reader<R: Read + Seek>(
         version,
         alignment,
         data_offset,
+        metadata_end,
         architecture,
         model_name,
         model_basename,
