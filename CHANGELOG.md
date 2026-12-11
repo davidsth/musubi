@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.27.1 — Stream and verify activation payload bytes
+
+- Added bounded asynchronous payload copying with a fixed 64 KiB scratch buffer and incremental SHA-256.
+- Enforces the declared payload length and canonical lowercase digest; rejects truncation and digest mismatch.
+- Writes only to a caller-supplied staging sink. Callers must publish the staged artifact only after successful verification; bytes beyond the declared payload remain unread.
+- Added loopback tests for multi-buffer payloads, exact-length framing, truncation, and digest mismatch.
+- Does not yet provide a socket listener, filesystem publication policy, timeout orchestration, or model execution.
+
+
+## v0.27.0 — Add bounded activation envelope framing
+
+- Added a four-byte big-endian length-prefixed JSON codec for activation metadata on the separate worker-to-worker TCP stream.
+- Rejects zero-length and over-limit frames before allocating the metadata buffer.
+- Receiver authenticates the HMAC and verifies the exact destination node and process session before returning metadata to the caller; payload bytes remain unread until these checks succeed.
+- Added async loopback tests for valid round-trip, oversized prefix, truncated metadata, wrong key, and wrong recipient.
+- Does not yet stream or publish activation payloads, implement socket listeners, or execute model layers. Existing UDP control/data protocols remain unchanged.
+
+# Changelog
+
 ## v0.26.0 — Bound activation replay state
 
 - Added a bounded in-memory replay guard keyed by sender node ID and worker process-session ID; accepts only strictly increasing activation sequence numbers.
