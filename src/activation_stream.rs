@@ -145,3 +145,61 @@ mod tests {
             .is_err());
     }
 }
+
+
+/// Maximum scratch buffer used while receiving one activation payload.
+pub const ACTIVATION_COPY_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Copy exactly the declared payload length while calculating SHA-256.
+///
+/// The destination must be a private staging sink (for example, a newly-created
+/// temporary file). Callers must not publish it unless this function succeeds.
+/// Bytes beyond `expected_len` remain unread for the next protocol frame.
+pub async fn receive_verified_payload<R, W>(
+    reader: &mut R,
+    staging: &mut W,
+    expected_len: u64,
+    expected_sha256: &str,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use sha2::{Digest, Sha256};
+
+    if expected_len == 0 || expected_len > crate::activation::MAX_ACTIVATION_PAYLOAD_BYTES {
+        bail!("activation payload length is outside the permitted range");
+    }
+    if expected_sha256.len() != 64
+        || !expected_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        bail!("activation payload digest is not canonical lowercase SHA-256");
+    }
+
+    let mut remaining = expected_len;
+    let mut buffer = [0_u8; ACTIVATION_COPY_BUFFER_BYTES];
+    let mut hasher = Sha256::new();
+
+    while remaining > 0 {
+        let count = usize::try_from(remaining.min(buffer.len() as u64))?;
+        reader
+            .read_exact(&mut buffer[..count])
+            .await
+            .context("reading activation payload")?;
+        hasher.update(&buffer[..count]);
+        staging
+            .write_all(&buffer[..count])
+            .await
+            .context("writing activation staging payload")?;
+        remaining -= count as u64;
+    }
+
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected_sha256 {
+        bail!("activation payload SHA-256 mismatch");
+    }
+    staging.flush().await.context("flushing activation staging payload")?;
+    Ok(())
+}
