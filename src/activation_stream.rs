@@ -203,3 +203,50 @@ where
     staging.flush().await.context("flushing activation staging payload")?;
     Ok(())
 }
+
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Cursor;
+
+    #[tokio::test]
+    async fn streams_payload_larger_than_copy_buffer() {
+        let payload = vec![0x5a; ACTIVATION_COPY_BUFFER_BYTES * 2 + 17];
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let mut reader = Cursor::new(payload.clone());
+        let (mut staging, mut staged_reader) = tokio::io::duplex(payload.len() + 1);
+
+        receive_verified_payload(&mut reader, &mut staging, payload.len() as u64, &digest)
+            .await
+            .unwrap();
+        drop(staging);
+
+        let mut staged = Vec::new();
+        staged_reader.read_to_end(&mut staged).await.unwrap();
+        assert_eq!(staged, payload);
+        assert_eq!(reader.position(), payload.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn rejects_truncated_payload() {
+        let payload = b"short";
+        let digest = format!("{:x}", Sha256::digest(payload));
+        let mut reader = Cursor::new(payload);
+        let (mut staging, _staged_reader) = tokio::io::duplex(64);
+        assert!(receive_verified_payload(&mut reader, &mut staging, 10, &digest)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_digest_mismatch() {
+        let payload = b"payload";
+        let mut reader = Cursor::new(payload);
+        let (mut staging, _staged_reader) = tokio::io::duplex(64);
+        assert!(receive_verified_payload(&mut reader, &mut staging, payload.len() as u64, &"00".repeat(32))
+            .await
+            .is_err());
+    }
+}
