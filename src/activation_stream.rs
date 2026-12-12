@@ -147,6 +147,27 @@ mod tests {
 }
 
 
+/// Receive one verified payload with a wall-clock deadline. A timeout or any
+/// verification error leaves the staging sink untrusted; callers must discard it.
+pub async fn receive_verified_payload_with_timeout<R, W>(
+    reader: &mut R,
+    staging: &mut W,
+    expected_len: u64,
+    expected_sha256: &str,
+    timeout: std::time::Duration,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    tokio::time::timeout(
+        timeout,
+        receive_verified_payload(reader, staging, expected_len, expected_sha256),
+    )
+    .await
+    .context("activation payload transfer deadline exceeded")?
+}
+
 /// Maximum scratch buffer used while receiving one activation payload.
 pub const ACTIVATION_COPY_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -238,6 +259,21 @@ mod payload_tests {
         assert!(receive_verified_payload(&mut reader, &mut staging, 10, &digest)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn enforces_payload_deadline() {
+        let (_tx, mut rx) = tokio::io::duplex(64);
+        let (mut staging, _staged_reader) = tokio::io::duplex(64);
+        let result = receive_verified_payload_with_timeout(
+            &mut rx,
+            &mut staging,
+            8,
+            &"00".repeat(32),
+            std::time::Duration::from_millis(10),
+        )
+        .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
