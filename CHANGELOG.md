@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.27.2 — Add activation payload transfer deadline
+
+- Added a deadline-bounded wrapper around the fixed-buffer activation payload receiver so stalled peers cannot hold a transfer task indefinitely.
+- Timeout and verification failures leave the caller-provided staging sink untrusted; callers must discard it and must not publish it.
+- Added an async regression test for a peer that sends no payload bytes.
+- The underlying receiver remains caller-composed with socket admission, cancellation, temporary-file cleanup, and replay-guard application; this change does not claim a complete listener or distributed inference.
+
+
+
 ## v0.27.1 — Stream and verify activation payload bytes
 
 - Added bounded asynchronous payload copying with a fixed 64 KiB scratch buffer and incremental SHA-256.
