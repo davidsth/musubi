@@ -1,3 +1,38 @@
+## v0.27.3 — Add safe activation-file receiver
+
+- Added an authenticated activation receiver that streams to a unique create-new staging file, enforces the existing deadline and SHA-256 checks, syncs the file, then accepts the replay sequence.
+- Publishes verified bytes with same-filesystem hard-link semantics, which fails rather than overwriting an existing destination; temporary files are removed on errors and future cancellation.
+- Added tests for successful publication, overwrite rejection, and digest-failure non-publication.
+- The receiver is a reusable library entry point, not yet wired to a long-running worker listener or model execution service.
+
+# Changelog
+
+## v0.27.2 — Add activation payload transfer deadline
+
+- Added a deadline-bounded wrapper around the fixed-buffer activation payload receiver so stalled peers cannot hold a transfer task indefinitely.
+- Timeout and verification failures leave the caller-provided staging sink untrusted; callers must discard it and must not publish it.
+- Added an async regression test for a peer that sends no payload bytes.
+- The underlying receiver remains caller-composed with socket admission, cancellation, temporary-file cleanup, and replay-guard application; this change does not claim a complete listener or distributed inference.
+
+
+
+## v0.27.1 — Stream and verify activation payload bytes
+
+- Added bounded asynchronous payload copying with a fixed 64 KiB scratch buffer and incremental SHA-256.
+- Enforces the declared payload length and canonical lowercase digest; rejects truncation and digest mismatch.
+- Writes only to a caller-supplied staging sink. Callers must publish the staged artifact only after successful verification; bytes beyond the declared payload remain unread.
+- Added loopback tests for multi-buffer payloads, exact-length framing, truncation, and digest mismatch.
+- Does not yet provide a socket listener, filesystem publication policy, timeout orchestration, or model execution.
+
+
+## v0.27.0 — Add bounded activation envelope framing
+
+- Added a four-byte big-endian length-prefixed JSON codec for activation metadata on the separate worker-to-worker TCP stream.
+- Rejects zero-length and over-limit frames before allocating the metadata buffer.
+- Receiver authenticates the HMAC and verifies the exact destination node and process session before returning metadata to the caller; payload bytes remain unread until these checks succeed.
+- Added async loopback tests for valid round-trip, oversized prefix, truncated metadata, wrong key, and wrong recipient.
+- Does not yet stream or publish activation payloads, implement socket listeners, or execute model layers. Existing UDP control/data protocols remain unchanged.
+
 # Changelog
 
 ## v0.26.0 — Bound activation replay state
