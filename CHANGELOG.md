@@ -1,3 +1,10 @@
+## v0.27.3 — Add safe activation-file receiver
+
+- Added an authenticated activation receiver that streams to a unique create-new staging file, enforces the existing deadline and SHA-256 checks, syncs the file, then accepts the replay sequence.
+- Publishes verified bytes with same-filesystem hard-link semantics, which fails rather than overwriting an existing destination; temporary files are removed on errors and future cancellation.
+- Added tests for successful publication, overwrite rejection, and digest-failure non-publication.
+- The receiver is a reusable library entry point, not yet wired to a long-running worker listener or model execution service.
+
 # Changelog
 
 ## v0.27.2 — Add activation payload transfer deadline
