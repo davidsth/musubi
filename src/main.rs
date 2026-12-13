@@ -1,4 +1,6 @@
 pub mod activation;
+pub mod activation_stream;
+pub mod activation_receiver;
 mod allocation;
 mod auth;
 mod control;
