@@ -63,7 +63,7 @@ mod tests {
 
     #[tokio::test]
     async fn digest_failure_never_publishes_destination() {
-        let payload = b"wrong-payload"; let mut value = envelope(b"expected-payload"); value.sign(&[9; 32]).unwrap();
+        let payload = b"wrong-payload!!!"; let mut value = envelope(b"expected-payload"); value.sign(&[9; 32]).unwrap();
         let destination = std::env::temp_dir().join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let sender = tokio::spawn(async move { crate::activation_stream::write_envelope(&mut tx, &value).await.unwrap(); tx.write_all(payload).await.unwrap(); });
