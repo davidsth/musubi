@@ -1,3 +1,10 @@
+## v0.27.4 — Bound activation metadata admission
+
+- Apply a wall-clock timeout to reading and authenticating the length-prefixed activation envelope, closing the slowloris gap before payload reception begins.
+- Treat destination metadata lookup errors other than NotFound as failures instead of proceeding after an indeterminate path check.
+- Make successful hard-link publication the explicit commit point; staging-link cleanup is best-effort after publication so cleanup failure cannot be reported as a failed transfer after the destination is already visible.
+- Added a stalled unauthenticated-peer regression test asserting no destination or replay state is created.
+
 ## v0.27.3 — Add safe activation-file receiver
 
 - Added an authenticated activation receiver that streams to a unique create-new staging file, enforces the existing deadline and SHA-256 checks, syncs the file, then accepts the replay sequence.
