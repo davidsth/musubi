@@ -1,3 +1,11 @@
+## v0.27.5 — Add bounded TCP activation worker listener
+
+- Added a real Tokio TCP listener that admits authenticated activation envelopes and delegates payload verification/publication to the existing receiver.
+- Processes one connection at a time, bounding active transfer resource use; per-connection metadata and payload deadlines remain enforced.
+- Rejects failed peers without terminating the listener and publishes successful transfers under generated, non-user-controlled filenames.
+- Added a loopback TCP integration test covering authenticated framing, streamed payload verification, and disk publication.
+- Listener is a library service, not yet exposed as a CLI command or wired to transformer execution. Existing UDP formats remain unchanged.
+
 ## v0.27.4 — Bound activation metadata admission
 
 - Apply a wall-clock timeout to reading and authenticating the length-prefixed activation envelope, closing the slowloris gap before payload reception begins.
