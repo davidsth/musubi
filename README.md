@@ -32,7 +32,7 @@ On each Mac, Windows, or Linux machine:
 
     cargo run --release -- node --bind 0.0.0.0:9001 --data-port 9000 --manager 192.168.1.10:9002 --heartbeat-ms 1000
 
-The node reports CPU model, logical CPU count, total RAM, current available RAM, and best-effort GPU inventory. NVIDIA devices are queried through nvidia-smi; macOS uses system_profiler (Apple Silicon GPUs are marked as sharing unified system memory); Windows uses PowerShell CIM; Linux falls back to lspci. Available RAM is refreshed in each sequence-numbered heartbeat.
+The node reports CPU model, logical CPU count, total RAM, current available RAM, and best-effort GPU inventory. When AITP_CLUSTER_KEY is configured, it also starts an authenticated inter-worker activation TCP listener (default port 9006); set --activation-bind to change its bind address. Verified activation payloads are stored under ./aitp-activations by default; set AITP_ACTIVATION_DIR to choose another trusted, process-owned directory. NVIDIA devices are queried through nvidia-smi; macOS uses system_profiler (Apple Silicon GPUs are marked as sharing unified system memory); Windows uses PowerShell CIM; Linux falls back to lspci. Available RAM is refreshed in each sequence-numbered heartbeat.
 
 Replace 192.168.1.10 with the manager machine's LAN address.
 

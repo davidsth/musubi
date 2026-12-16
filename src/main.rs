@@ -137,6 +137,9 @@ enum Command {
         /// Dedicated TCP listener for authenticated partial-GGUF shard staging.
         #[arg(long, default_value = "0.0.0.0:9005")]
         shard_stage_bind: SocketAddr,
+        /// Authenticated inter-worker activation TCP listener (enabled when AITP_CLUSTER_KEY is set).
+        #[arg(long, default_value = "0.0.0.0:9006")]
+        activation_bind: SocketAddr,
     },
     /// Discover AITP nodes using IPv4 UDP broadcast.
     Discover {
@@ -320,6 +323,7 @@ async fn main() -> Result<()> {
             heartbeat_ms,
             stage_bind,
             shard_stage_bind,
+            activation_bind,
         } => {
             run_node(
                 bind,
@@ -329,6 +333,7 @@ async fn main() -> Result<()> {
                 heartbeat_ms,
                 stage_bind,
                 shard_stage_bind,
+                activation_bind,
             )
             .await
         }
@@ -1875,6 +1880,7 @@ async fn run_node(
     heartbeat_ms: u64,
     stage_bind: SocketAddr,
     shard_stage_bind: SocketAddr,
+    activation_bind: SocketAddr,
 ) -> Result<()> {
     let cluster_key = auth::cluster_key_from_env()?;
     if manager.is_some() && cluster_key.is_none() {
@@ -1887,11 +1893,43 @@ async fn run_node(
     if stage_bind.port() == 0 || shard_stage_bind.port() == 0 {
         bail!("model-stage and shard-stage TCP ports must be nonzero");
     }
-    if stage_bind.port() == shard_stage_bind.port() {
-        bail!("full-model staging and shard staging must use different TCP ports");
+    if stage_bind.port() == shard_stage_bind.port()
+        || activation_bind.port() == stage_bind.port()
+        || activation_bind.port() == shard_stage_bind.port()
+    {
+        bail!("model-stage, shard-stage, and activation TCP listeners must use different ports");
+    }
+    if activation_bind.port() == 0 {
+        bail!("activation TCP port must be nonzero");
     }
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
+    if let Some(key) = cluster_key.clone() {
+        let listener = TcpListener::bind(activation_bind)
+            .await
+            .with_context(|| format!("binding authenticated activation listener {activation_bind}"))?;
+        let activation_node_id = node_id.clone();
+        let activation_session_id = session_id.clone();
+        let activation_directory = std::env::var_os("AITP_ACTIVATION_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("aitp-activations"));
+        tokio::spawn(async move {
+            if let Err(error) = activation_service::serve_activation_listener(
+                listener,
+                key,
+                activation_node_id,
+                activation_session_id,
+                activation_directory,
+                Duration::from_secs(600),
+                activation::ActivationReplayGuard::default(),
+            )
+            .await
+            {
+                eprintln!("AITP activation listener stopped: {error:#}");
+            }
+        });
+        println!("Authenticated inter-worker activation TCP listener active on {activation_bind}");
+    }
     let offer_admission = Arc::new(Mutex::new(OfferAdmission::default()));
     let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if manager.is_some() {

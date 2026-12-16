@@ -1,3 +1,11 @@
+## v0.27.6 — Start the activation listener with the node agent
+
+- Wired the authenticated inter-worker activation TCP listener into normal `node` startup whenever `AITP_CLUSTER_KEY` is configured.
+- Binds the listener to the node's persistent identity and the current process-session UUID, using the same cluster secret as the other authenticated worker services.
+- Adds `--activation-bind` (default `0.0.0.0:9006`) and `AITP_ACTIVATION_DIR` (default `./aitp-activations`) configuration.
+- Keeps activation TCP separate from UDP discovery/control and the fixed 32-byte tensor data plane; no listener is started without the shared key.
+- Listener remains sequential and applies a 10-minute transfer deadline; it stores verified artifacts but does not execute model code.
+
 ## v0.27.5 — Add bounded TCP activation worker listener
 
 - Added a real Tokio TCP listener that admits authenticated activation envelopes and delegates payload verification/publication to the existing receiver.
