@@ -1893,15 +1893,7 @@ async fn run_node(
     if stage_bind.port() == 0 || shard_stage_bind.port() == 0 {
         bail!("model-stage and shard-stage TCP ports must be nonzero");
     }
-    if stage_bind.port() == shard_stage_bind.port()
-        || activation_bind.port() == stage_bind.port()
-        || activation_bind.port() == shard_stage_bind.port()
-    {
-        bail!("model-stage, shard-stage, and activation TCP listeners must use different ports");
-    }
-    if activation_bind.port() == 0 {
-        bail!("activation TCP port must be nonzero");
-    }
+    validate_activation_listener_ports(stage_bind, shard_stage_bind, activation_bind)?;
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
     if let Some(key) = cluster_key.clone() {
@@ -2538,4 +2530,49 @@ fn local_hostname() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "aitp-node".to_string())
+}
+
+
+fn validate_activation_listener_ports(
+    stage_bind: SocketAddr,
+    shard_stage_bind: SocketAddr,
+    activation_bind: SocketAddr,
+) -> Result<()> {
+    if activation_bind.port() == 0 {
+        bail!("activation TCP port must be nonzero");
+    }
+    if stage_bind.port() == shard_stage_bind.port()
+        || activation_bind.port() == stage_bind.port()
+        || activation_bind.port() == shard_stage_bind.port()
+    {
+        bail!("model-stage, shard-stage, and activation TCP listeners must use different ports");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod activation_listener_config_tests {
+    use super::*;
+
+    #[test]
+    fn activation_listener_uses_a_distinct_nonzero_port() {
+        assert!(validate_activation_listener_ports(
+            "0.0.0.0:9004".parse().unwrap(),
+            "0.0.0.0:9005".parse().unwrap(),
+            "0.0.0.0:9006".parse().unwrap(),
+        )
+        .is_ok());
+        assert!(validate_activation_listener_ports(
+            "0.0.0.0:9004".parse().unwrap(),
+            "0.0.0.0:9005".parse().unwrap(),
+            "0.0.0.0:9005".parse().unwrap(),
+        )
+        .is_err());
+        assert!(validate_activation_listener_ports(
+            "0.0.0.0:9004".parse().unwrap(),
+            "0.0.0.0:9005".parse().unwrap(),
+            "0.0.0.0:0".parse().unwrap(),
+        )
+        .is_err());
+    }
 }
