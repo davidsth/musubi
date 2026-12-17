@@ -32,7 +32,7 @@ On each Mac, Windows, or Linux machine:
 
     cargo run --release -- node --bind 0.0.0.0:9001 --data-port 9000 --manager 192.168.1.10:9002 --heartbeat-ms 1000
 
-The node reports CPU model, logical CPU count, total RAM, current available RAM, and best-effort GPU inventory. NVIDIA devices are queried through nvidia-smi; macOS uses system_profiler (Apple Silicon GPUs are marked as sharing unified system memory); Windows uses PowerShell CIM; Linux falls back to lspci. Available RAM is refreshed in each sequence-numbered heartbeat.
+The node reports CPU model, logical CPU count, total RAM, current available RAM, and best-effort GPU inventory. When AITP_CLUSTER_KEY is configured, it also starts an authenticated inter-worker activation TCP listener (default port 9006); set --activation-bind to change its bind address. Verified activation payloads are stored under ./aitp-activations by default; set AITP_ACTIVATION_DIR to choose another trusted, process-owned directory. NVIDIA devices are queried through nvidia-smi; macOS uses system_profiler (Apple Silicon GPUs are marked as sharing unified system memory); Windows uses PowerShell CIM; Linux falls back to lspci. Available RAM is refreshed in each sequence-numbered heartbeat.
 
 Replace 192.168.1.10 with the manager machine's LAN address.
 
@@ -420,3 +420,25 @@ The activation envelope includes a sender process-session ID and monotonically i
 ## Authenticated activation TCP listener v0.27.5
 
 The library now exposes `activation_service::serve_activation_listener`, a Tokio TCP listener that accepts the authenticated activation envelope, streams and verifies the exact payload length and SHA-256, applies the receiver replay guard, and publishes the verified artifact under a generated filename. It reuses the safe staging/publication path described above. The listener intentionally processes one connection at a time, so active transfer memory and disk pressure are bounded; per-connection metadata and payload deadlines are enforced. The destination directory must be trusted and writable only by the AITP process. This is currently a library API, not a CLI command or transformer runtime. A caller must bind the TCP listener, provide the worker's current node/session identity and shared authentication key, and retain the service future for the worker lifetime.
+
+
+## Sending an authenticated worker activation (v0.27.7)
+
+A worker started with the same cluster secret runs its activation TCP listener on port 9006 by default. The sender requires a JSON file containing one valid `TensorDescriptor` (the same descriptor schema used by the existing tensor commands) and a raw tensor payload file whose byte length matches `descriptor.byte_len`.
+
+Set `AITP_CLUSTER_KEY` on the sender to the same secret configured on the receiver, then run:
+
+    cargo run --release -- send-activation \\
+      --target 192.168.1.22:9006 \\
+      --input hidden-states.bin \\
+      --descriptor hidden-states.json \\
+      --sender-node WORKER_A_UUID \\
+      --sender-session WORKER_A_PROCESS_SESSION \\
+      --receiver-node WORKER_B_UUID \\
+      --receiver-session WORKER_B_CURRENT_PROCESS_SESSION \\
+      --layer-index 12 \\
+      --sequence 1
+
+Use the current receiver process-session ID from the manager's live node inventory; a worker restart changes it and invalidates stale destinations. The sender hashes the file before transfer and again while streaming. The receiver authenticates the envelope before staging, then verifies exact length and SHA-256 before publishing. The command has a 10-minute overall deadline and uses a 64 KiB copy buffer. The receiver stores accepted artifacts under `AITP_ACTIVATION_DIR` (default `aitp-activations/`).
+
+This is a transport smoke-test path, not an inference scheduler: it does not establish that a sender owns an allocation lease, does not bind the activation to a verified shard manifest, and does not load or execute the tensor. Only use trusted cluster workers and the shared secret. The TCP activation service remains separate from UDP discovery/control and the fixed 32-byte UDP tensor data plane.

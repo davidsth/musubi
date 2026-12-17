@@ -1,3 +1,11 @@
+## v0.27.6 — Start the activation listener with the node agent
+
+- Wired the authenticated inter-worker activation TCP listener into normal `node` startup whenever `AITP_CLUSTER_KEY` is configured.
+- Binds the listener to the node's persistent identity and the current process-session UUID, using the same cluster secret as the other authenticated worker services.
+- Adds `--activation-bind` (default `0.0.0.0:9006`) and `AITP_ACTIVATION_DIR` (default `./aitp-activations`) configuration.
+- Keeps activation TCP separate from UDP discovery/control and the fixed 32-byte tensor data plane; no listener is started without the shared key.
+- Listener remains sequential and applies a 10-minute transfer deadline; it stores verified artifacts but does not execute model code.
+
 ## v0.27.5 — Add bounded TCP activation worker listener
 
 - Added a real Tokio TCP listener that admits authenticated activation envelopes and delegates payload verification/publication to the existing receiver.
@@ -327,3 +335,8 @@
 - Added idempotent checks for already-staged matching artifacts and tests for request authentication, lease/manifest tampering, expired leases, and exact reservation checks.
 - Bulk shard transfers use bounded TCP streaming with a 1 MiB buffer and idle timeouts. No inference runtime or remote code execution was added.
 - No change to UDP control protocol v9 or the fixed 32-byte tensor data-plane header.
+
+
+## Authenticated activation sender CLI (v0.27.7)
+
+Added `send-activation` to stream a local tensor payload to a worker's authenticated activation TCP listener. The command requires `AITP_CLUSTER_KEY`, explicit sender/receiver node and process-session IDs, a nonzero monotonic sequence, layer index, and a JSON `TensorDescriptor`. It validates that the descriptor byte length matches a regular non-empty input file within the 1 GiB protocol limit, hashes the file before sending, signs the activation envelope, streams in 64 KiB chunks, and hashes the second pass to detect local file changes during transfer. The receiver independently authenticates the envelope and verifies the exact payload length and SHA-256 before publication. This command transfers an artifact only; it does not execute a layer or acknowledge runtime consumption.
