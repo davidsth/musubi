@@ -2565,6 +2565,14 @@ async fn send_activation(
     use crate::activation_stream::write_envelope;
 
     let key = auth::cluster_key_from_env()?.context("send-activation requires AITP_CLUSTER_KEY")?;
+    for (label, value) in [
+        ("sender node", sender_node.as_str()),
+        ("sender process session", sender_session.as_str()),
+        ("receiver node", receiver_node.as_str()),
+        ("receiver process session", receiver_session.as_str()),
+    ] {
+        uuid::Uuid::parse_str(value).with_context(|| format!("{label} must be a UUID"))?;
+    }
     let descriptor_meta = fs::symlink_metadata(&descriptor_path).await?;
     if !descriptor_meta.file_type().is_file() || descriptor_meta.len() == 0 || descriptor_meta.len() > 64 * 1024 {
         bail!("activation descriptor must be a regular JSON file no larger than 64 KiB");
