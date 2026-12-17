@@ -39,7 +39,8 @@ use sysinfo::System;
 use tensor::TensorDescriptor;
 use tokio::{
     fs,
-    net::{TcpListener, UdpSocket},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::Mutex,
     time::timeout,
 };
@@ -117,6 +118,18 @@ enum Command {
         /// AITP tensor ID for this transfer.
         #[arg(long, default_value_t = 1)]
         tensor_id: u32,
+    },
+    /// Send an authenticated intermediate tensor activation to a worker over TCP.
+    SendActivation {
+        #[arg(long)] target: SocketAddr,
+        #[arg(long)] input: PathBuf,
+        #[arg(long)] descriptor: PathBuf,
+        #[arg(long)] sender_node: String,
+        #[arg(long)] sender_session: String,
+        #[arg(long)] receiver_node: String,
+        #[arg(long)] receiver_session: String,
+        #[arg(long)] layer_index: u32,
+        #[arg(long)] sequence: u64,
     },
     /// Run a LAN node agent with a persistent identity.
     Node {
@@ -315,6 +328,9 @@ async fn main() -> Result<()> {
             tensor_name,
             tensor_id,
         } => send_gguf_tensor(target, data_target, model, tensor_name, tensor_id).await,
+        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence } => {
+            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence).await
+        }
         Command::Node {
             bind,
             data_port,
@@ -2532,6 +2548,91 @@ fn local_hostname() -> String {
         .unwrap_or_else(|_| "aitp-node".to_string())
 }
 
+
+async fn send_activation(
+    target: SocketAddr,
+    input: PathBuf,
+    descriptor_path: PathBuf,
+    sender_node: String,
+    sender_session: String,
+    receiver_node: String,
+    receiver_session: String,
+    layer_index: u32,
+    sequence: u64,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use crate::activation::{ActivationEnvelope, ACTIVATION_ENVELOPE_VERSION, MAX_ACTIVATION_PAYLOAD_BYTES};
+    use crate::activation_stream::write_envelope;
+
+    let key = auth::cluster_key_from_env()?.context("send-activation requires AITP_CLUSTER_KEY")?;
+    let descriptor_meta = fs::symlink_metadata(&descriptor_path).await?;
+    if !descriptor_meta.file_type().is_file() || descriptor_meta.len() == 0 || descriptor_meta.len() > 64 * 1024 {
+        bail!("activation descriptor must be a regular JSON file no larger than 64 KiB");
+    }
+    let descriptor_bytes = fs::read(&descriptor_path).await?;
+    let descriptor: TensorDescriptor = serde_json::from_slice(&descriptor_bytes).context("decoding tensor descriptor")?;
+    descriptor.validate()?;
+
+    let input_meta = fs::symlink_metadata(&input).await?;
+    if !input_meta.file_type().is_file() || input_meta.len() == 0 || input_meta.len() > MAX_ACTIVATION_PAYLOAD_BYTES {
+        bail!("activation input must be a non-empty regular file within the 1 GiB protocol limit");
+    }
+    if descriptor.byte_len != input_meta.len() {
+        bail!("tensor descriptor byte_len does not match activation input file length");
+    }
+
+    // Hash the opened file handle, then rewind it. The streaming pass hashes again
+    // so a file modified during transfer is detected locally as well as remotely.
+    let mut file = fs::File::open(&input).await?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    let expected_digest = format!("{:x}", hasher.finalize());
+    file.seek(std::io::SeekFrom::Start(0)).await?;
+
+    let mut envelope = ActivationEnvelope {
+        version: ACTIVATION_ENVELOPE_VERSION,
+        request_id: uuid::Uuid::new_v4(),
+        sender_node_id: sender_node,
+        sender_session_id: sender_session,
+        receiver_node_id: receiver_node,
+        receiver_session_id: receiver_session,
+        sequence,
+        layer_index,
+        descriptor,
+        payload_len: input_meta.len(),
+        payload_sha256: expected_digest.clone(),
+        auth_tag: Vec::new(),
+    };
+    envelope.sign(&key)?;
+
+    let transfer = async {
+        let mut stream = TcpStream::connect(target).await.context("connecting to activation worker")?;
+        write_envelope(&mut stream, &envelope).await?;
+        let mut remaining = envelope.payload_len;
+        let mut stream_hasher = Sha256::new();
+        while remaining > 0 {
+            let wanted = usize::try_from(remaining.min(buffer.len() as u64))?;
+            let count = file.read(&mut buffer[..wanted]).await.context("reading activation input during transfer")?;
+            if count == 0 { bail!("activation input was truncated during transfer"); }
+            stream.write_all(&buffer[..count]).await.context("sending activation payload")?;
+            stream_hasher.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        if format!("{:x}", stream_hasher.finalize()) != expected_digest {
+            bail!("activation input changed while being transferred; receiver must discard the rejected payload");
+        }
+        stream.shutdown().await?;
+        Ok::<(), anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(600), transfer).await.context("activation send deadline exceeded")??;
+    println!("Sent authenticated activation request {} (layer {}, {} bytes) to {}", envelope.request_id, layer_index, envelope.payload_len, target);
+    Ok(())
+}
 
 fn validate_activation_listener_ports(
     stage_bind: SocketAddr,
