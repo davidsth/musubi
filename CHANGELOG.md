@@ -335,3 +335,8 @@
 - Added idempotent checks for already-staged matching artifacts and tests for request authentication, lease/manifest tampering, expired leases, and exact reservation checks.
 - Bulk shard transfers use bounded TCP streaming with a 1 MiB buffer and idle timeouts. No inference runtime or remote code execution was added.
 - No change to UDP control protocol v9 or the fixed 32-byte tensor data-plane header.
+
+
+## Authenticated activation sender CLI (v0.27.7)
+
+Added `send-activation` to stream a local tensor payload to a worker's authenticated activation TCP listener. The command requires `AITP_CLUSTER_KEY`, explicit sender/receiver node and process-session IDs, a nonzero monotonic sequence, layer index, and a JSON `TensorDescriptor`. It validates that the descriptor byte length matches a regular non-empty input file within the 1 GiB protocol limit, hashes the file before sending, signs the activation envelope, streams in 64 KiB chunks, and hashes the second pass to detect local file changes during transfer. The receiver independently authenticates the envelope and verifies the exact payload length and SHA-256 before publication. This command transfers an artifact only; it does not execute a layer or acknowledge runtime consumption.
