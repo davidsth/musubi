@@ -415,3 +415,8 @@ The new TCP service is independent of the v9 UDP control plane, the fixed 32-byt
 ## Activation protocol hardening (v0.26)
 
 The activation envelope includes a sender process-session ID and monotonically increasing sequence. Receivers should use the public `activation::ActivationReplayGuard` after verifying the HMAC, intended receiver node/session, and streamed payload SHA-256. The guard tracks at most 4,096 sender sessions and rejects new sessions at capacity; it never evicts old sequence state to make room. Keep one guard for the lifetime of the authenticated worker process and discard it when that process session ends. It is in-memory protection, not durable replay protection across restarts. Activation payload transport and transformer execution are not implemented by this milestone.
+
+
+## Authenticated activation TCP listener v0.27.5
+
+The library now exposes `activation_service::serve_activation_listener`, a Tokio TCP listener that accepts the authenticated activation envelope, streams and verifies the exact payload length and SHA-256, applies the receiver replay guard, and publishes the verified artifact under a generated filename. It reuses the safe staging/publication path described above. The listener intentionally processes one connection at a time, so active transfer memory and disk pressure are bounded; per-connection metadata and payload deadlines are enforced. The destination directory must be trusted and writable only by the AITP process. This is currently a library API, not a CLI command or transformer runtime. A caller must bind the TCP listener, provide the worker's current node/session identity and shared authentication key, and retain the service future for the worker lifetime.
