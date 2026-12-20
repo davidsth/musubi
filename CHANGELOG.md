@@ -1,3 +1,10 @@
+## v0.27.8 — Restore CI for stacked activation branches
+
+- Aligned the activation feature branch workflow with the corrected main-branch workflow: pull-request validation is no longer restricted to PRs targeting `main`.
+- Restored least-privilege workflow defaults (`contents: read`), retaining write permission only for the formatter job that commits formatting on direct pushes to main.
+- Keeps Ubuntu, Windows, and macOS test/release-build jobs gated on formatting.
+- This repairs workflow configuration only; it does not claim that Rust compilation or tests have passed.
+
 ## v0.27.6 — Start the activation listener with the node agent
 
 - Wired the authenticated inter-worker activation TCP listener into normal `node` startup whenever `AITP_CLUSTER_KEY` is configured.
