@@ -73,7 +73,10 @@ impl ActivationEnvelope {
             bail!("activation payload length does not match the bounded tensor descriptor");
         }
         if self.payload_sha256.len() != 64
-            || !self.payload_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !self
+                .payload_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             bail!("activation payload SHA-256 must be 64 hexadecimal characters");
         }
@@ -108,7 +111,6 @@ impl ActivationEnvelope {
     }
 }
 
-
 /// Bounded in-memory replay protection for one active worker process lifetime.
 /// Call `accept` only after HMAC, recipient, and payload digest verification.
 /// A restart resets this state; callers must bind it to the current worker session.
@@ -126,7 +128,10 @@ impl ActivationReplayGuard {
         if envelope.sequence == 0 {
             bail!("activation sequence must be nonzero");
         }
-        let key = (envelope.sender_node_id.clone(), envelope.sender_session_id.clone());
+        let key = (
+            envelope.sender_node_id.clone(),
+            envelope.sender_session_id.clone(),
+        );
         match self.highest_by_sender_session.get_mut(&key) {
             Some(highest) if envelope.sequence > *highest => {
                 *highest = envelope.sequence;
@@ -137,7 +142,8 @@ impl ActivationReplayGuard {
                 bail!("activation replay table is full")
             }
             None => {
-                self.highest_by_sender_session.insert(key, envelope.sequence);
+                self.highest_by_sender_session
+                    .insert(key, envelope.sequence);
                 Ok(())
             }
         }
@@ -179,7 +185,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn replay_guard_requires_monotonic_sequence_per_process_session() {
         let mut guard = ActivationReplayGuard::default();
@@ -214,7 +219,10 @@ mod tests {
         overflow.sender_node_id = "overflow-node".into();
         overflow.sender_session_id = "overflow-session".into();
         assert!(guard.accept(&overflow).is_err());
-        assert_eq!(guard.tracked_sessions(), ActivationReplayGuard::MAX_TRACKED_SESSIONS);
+        assert_eq!(
+            guard.tracked_sessions(),
+            ActivationReplayGuard::MAX_TRACKED_SESSIONS
+        );
     }
 
     #[test]
