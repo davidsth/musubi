@@ -1,3 +1,10 @@
+## v0.27.9 — Add exact allocation-layer authorization primitive
+
+- Added `NodeAllocationBook::authorize_activation_layer`, composing existing coordinator, worker node/session, model digest, lease-expiry, and exact allocation-range checks with a per-activation layer-index membership check.
+- Added tests covering every in-range layer, the exclusive upper bound, wrong coordinator, wrong worker session, wrong model digest, and expired lease.
+- This is an authorization primitive only; the current activation envelope and TCP listener are not yet wired to carry or enforce a lease ID. No claim of end-to-end allocation-bound activation admission is made.
+- Existing control-plane messages and the fixed 32-byte UDP tensor data-plane header are unchanged.
+
 ## v0.27.8 — Restore CI for stacked activation branches
 
 - Aligned the activation feature branch workflow with the corrected main-branch workflow: pull-request validation is no longer restricted to PRs targeting `main`.
