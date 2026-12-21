@@ -245,6 +245,46 @@ impl NodeAllocationBook {
         Ok(())
     }
 
+    /// Authorize one activation layer against an exact active model allocation.
+    ///
+    /// This deliberately composes the existing lease checks with a per-layer
+    /// membership check. Call only after authenticating the activation envelope;
+    /// it does not replace sender authentication or request/replay validation.
+    pub fn authorize_activation_layer(
+        &mut self,
+        coordinator_node_id: &str,
+        node_id: &str,
+        session_id: &str,
+        lease_id: &str,
+        model_sha256: &str,
+        layer_index: u32,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        let Some(active) = self.active.get(lease_id) else {
+            return Err("allocation lease is not active");
+        };
+        let first_layer = active.request.first_layer;
+        let end_layer_exclusive = active.request.end_layer_exclusive;
+        self.authorize_model_stage(
+            coordinator_node_id,
+            node_id,
+            session_id,
+            lease_id,
+            model_sha256,
+            first_layer,
+            end_layer_exclusive,
+            now,
+        )?;
+        match (first_layer, end_layer_exclusive) {
+            (Some(start), Some(end))
+                if u64::from(layer_index) >= start && u64::from(layer_index) < end =>
+            {
+                Ok(())
+            }
+            _ => Err("activation layer is outside the worker's active allocation"),
+        }
+    }
+
     /// Authorize a partial-GGUF shard against the exact active logical reservation.
     /// This additionally checks the reserved tensor bytes and wall-clock expiry.
     #[allow(clippy::too_many_arguments)]
@@ -870,6 +910,94 @@ mod tests {
             )
             .is_err());
         assert_eq!(book.reserved_bytes(), 0);
+    }
+
+    #[test]
+    fn activation_layer_must_belong_to_exact_live_worker_allocation() {
+        let key = [0x4d; 32];
+        let now = Instant::now();
+        let lease_id = "00000000-0000-4000-8000-000000000013";
+        let request = signed_prepare(&key, lease_id, 256, 10_120);
+        let mut book = NodeAllocationBook::default();
+        book.prepare(
+            &request,
+            &request.target_node_id,
+            &request.target_session_id,
+            &key,
+            1024,
+            now,
+            10_000,
+        )
+        .unwrap();
+
+        for layer in 0..4 {
+            assert!(book
+                .authorize_activation_layer(
+                    &request.coordinator_node_id,
+                    &request.target_node_id,
+                    &request.target_session_id,
+                    lease_id,
+                    &request.model_sha256,
+                    layer,
+                    now,
+                )
+                .is_ok());
+        }
+        assert!(book
+            .authorize_activation_layer(
+                &request.coordinator_node_id,
+                &request.target_node_id,
+                &request.target_session_id,
+                lease_id,
+                &request.model_sha256,
+                4,
+                now,
+            )
+            .is_err());
+        assert!(book
+            .authorize_activation_layer(
+                "00000000-0000-4000-8000-000000000099",
+                &request.target_node_id,
+                &request.target_session_id,
+                lease_id,
+                &request.model_sha256,
+                1,
+                now,
+            )
+            .is_err());
+        assert!(book
+            .authorize_activation_layer(
+                &request.coordinator_node_id,
+                &request.target_node_id,
+                "00000000-0000-4000-8000-000000000099",
+                lease_id,
+                &request.model_sha256,
+                1,
+                now,
+            )
+            .is_err());
+        assert!(book
+            .authorize_activation_layer(
+                &request.coordinator_node_id,
+                &request.target_node_id,
+                &request.target_session_id,
+                lease_id,
+                &"b".repeat(64),
+                1,
+                now,
+            )
+            .is_err());
+        assert!(book
+            .authorize_activation_layer(
+                &request.coordinator_node_id,
+                &request.target_node_id,
+                &request.target_session_id,
+                lease_id,
+                &request.model_sha256,
+                1,
+                now + Duration::from_secs(121),
+            )
+            .is_err());
     }
 
     #[test]
