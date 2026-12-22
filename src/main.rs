@@ -1928,6 +1928,7 @@ async fn run_node(
         let activation_directory = std::env::var_os("AITP_ACTIVATION_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("aitp-activations"));
+        let activation_book = allocation_book.clone();
         tokio::spawn(async move {
             if let Err(error) = activation_service::serve_activation_listener(
                 listener,
@@ -1937,7 +1938,7 @@ async fn run_node(
                 activation_directory,
                 Duration::from_secs(600),
                 activation::ActivationReplayGuard::default(),
-                allocation_book.clone(),
+                activation_book,
             )
             .await
             {
