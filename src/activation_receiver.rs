@@ -37,7 +37,7 @@ impl Drop for StagedFile {
 /// The deadline independently bounds metadata admission and payload transfer, so
 /// an unauthenticated peer cannot hold a connection indefinitely before sending
 /// its frame prefix. A failed or cancelled transfer is never published.
-pub async fn receive_activation_file<R>(
+pub(crate) async fn receive_activation_file<R>(
     reader: &mut R,
     key: &[u8],
     receiver_node: &str,
