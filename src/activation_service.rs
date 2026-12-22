@@ -29,7 +29,7 @@ pub async fn serve_activation_listener(
     directory: PathBuf,
     deadline: Duration,
     mut replay: ActivationReplayGuard,
-    allocation_book: Arc<Mutex<NodeAllocationBook>>,
+    allocation_book: Option<Arc<Mutex<NodeAllocationBook>>>,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&directory)
         .await
@@ -46,7 +46,7 @@ pub async fn serve_activation_listener(
             &mut replay,
             &destination,
             deadline,
-            Some(allocation_book.clone()),
+            allocation_book.clone(),
         )
         .await
         {
@@ -86,7 +86,7 @@ mod tests {
                 service_dir,
                 Duration::from_secs(2),
                 ActivationReplayGuard::default(),
-                Arc::new(Mutex::new(NodeAllocationBook::default())),
+                None,
             )
             .await
         });
