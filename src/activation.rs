@@ -34,6 +34,12 @@ pub struct ActivationEnvelope {
     pub receiver_session_id: String,
     pub sequence: u64,
     pub layer_index: u32,
+    /// Active allocation lease authorizing this worker/layer assignment.
+    pub allocation_lease_id: String,
+    /// Coordinator that issued the allocation lease.
+    pub coordinator_node_id: String,
+    /// Lowercase hexadecimal SHA-256 of the complete model being executed.
+    pub model_sha256: String,
     pub descriptor: TensorDescriptor,
     pub payload_len: u64,
     /// Lowercase hexadecimal SHA-256 of the exact streamed payload.
@@ -64,6 +70,15 @@ impl ActivationEnvelope {
         }
         if self.sequence == 0 {
             bail!("activation sequence must be nonzero");
+        }
+        if self.allocation_lease_id.trim().is_empty() || self.allocation_lease_id.len() > MAX_ID_BYTES {
+            bail!("allocation lease ID must be non-empty and at most {MAX_ID_BYTES} bytes");
+        }
+        if self.coordinator_node_id.trim().is_empty() || self.coordinator_node_id.len() > MAX_ID_BYTES {
+            bail!("coordinator node ID must be non-empty and at most {MAX_ID_BYTES} bytes");
+        }
+        if self.model_sha256.len() != 64 || !self.model_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            bail!("model SHA-256 must be 64 lowercase hexadecimal characters");
         }
         self.descriptor.validate()?;
         if self.payload_len != self.descriptor.byte_len
@@ -178,6 +193,9 @@ mod tests {
             receiver_session_id: "session-b".into(),
             sequence: 1,
             layer_index: 12,
+            allocation_lease_id: "00000000-0000-4000-8000-000000000001".into(),
+            coordinator_node_id: "coordinator-a".into(),
+            model_sha256: "cd".repeat(32),
             descriptor,
             payload_len: 16,
             payload_sha256: "ab".repeat(32),
