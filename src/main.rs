@@ -1937,7 +1937,7 @@ async fn run_node(
                 activation_directory,
                 Duration::from_secs(600),
                 activation::ActivationReplayGuard::default(),
-                Some(allocation_book.clone()),
+                allocation_book.clone(),
             )
             .await
             {
