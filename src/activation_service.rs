@@ -7,7 +7,10 @@ use anyhow::{Context, Result};
 use std::{path::PathBuf, time::Duration};
 use tokio::net::TcpListener;
 
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use crate::{
+    allocation::NodeAllocationBook,
     activation::ActivationReplayGuard,
     activation_receiver::receive_activation_file,
 };
@@ -26,6 +29,7 @@ pub async fn serve_activation_listener(
     directory: PathBuf,
     deadline: Duration,
     mut replay: ActivationReplayGuard,
+    allocation_book: Arc<Mutex<NodeAllocationBook>>,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&directory)
         .await
@@ -42,6 +46,7 @@ pub async fn serve_activation_listener(
             &mut replay,
             &destination,
             deadline,
+            Some(allocation_book.clone()),
         )
         .await
         {
@@ -81,6 +86,7 @@ mod tests {
                 service_dir,
                 Duration::from_secs(2),
                 ActivationReplayGuard::default(),
+                Arc::new(Mutex::new(NodeAllocationBook::default())),
             )
             .await
         });
@@ -95,6 +101,9 @@ mod tests {
             receiver_session_id: "session-b".into(),
             sequence: 1,
             layer_index: 4,
+            allocation_lease_id: "00000000-0000-4000-8000-000000000001".into(),
+            coordinator_node_id: "coordinator-a".into(),
+            model_sha256: "cd".repeat(32),
             descriptor: TensorDescriptor {
                 tensor_id: 7,
                 name: "hidden".into(),
