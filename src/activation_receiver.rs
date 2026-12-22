@@ -270,4 +270,37 @@ mod tests {
         assert!(fs::symlink_metadata(&destination).await.is_err());
         assert_eq!(replay.tracked_sessions(), 0);
     }
+    #[tokio::test]
+    async fn inactive_allocation_is_rejected_before_payload_staging() {
+        use crate::allocation::NodeAllocationBook;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let payload = b"activation-bytes";
+        let value = envelope(payload);
+        let destination = std::env::temp_dir()
+            .join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
+        let (mut tx, mut rx) = tokio::io::duplex(4096);
+        let sender = tokio::spawn(async move {
+            write_envelope(&mut tx, &value).await.unwrap();
+            // Deliberately do not send payload bytes: admission must fail first.
+        });
+        let mut replay = ActivationReplayGuard::default();
+        let result = receive_activation_file(
+            &mut rx,
+            &[9; 32],
+            "node-b",
+            "session-b",
+            &mut replay,
+            &destination,
+            Duration::from_secs(2),
+            Some(Arc::new(Mutex::new(NodeAllocationBook::default()))),
+        )
+        .await;
+        assert!(result.is_err());
+        sender.await.unwrap();
+        assert!(fs::symlink_metadata(&destination).await.is_err());
+        assert_eq!(replay.tracked_sessions(), 0);
+    }
+
 }
