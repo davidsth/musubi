@@ -14,7 +14,7 @@ use crate::tensor::TensorDescriptor;
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const ACTIVATION_ENVELOPE_VERSION: u8 = 1;
+pub const ACTIVATION_ENVELOPE_VERSION: u8 = 2;
 pub const MAX_ACTIVATION_ENVELOPE_BYTES: usize = 64 * 1024;
 /// Hard upper bound for one activation payload. Runtime-specific limits should
 /// normally be substantially lower and are checked separately by the receiver.
