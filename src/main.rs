@@ -129,6 +129,12 @@ enum Command {
         #[arg(long)] receiver_node: String,
         #[arg(long)] receiver_session: String,
         #[arg(long)] layer_index: u32,
+        /// Active allocation lease ID authorizing the receiver layer.
+        #[arg(long)] allocation_lease: String,
+        /// Coordinator node ID that issued the allocation lease.
+        #[arg(long)] coordinator_node: String,
+        /// SHA-256 digest of the complete model being executed.
+        #[arg(long)] model_sha256: String,
         #[arg(long)] sequence: u64,
     },
     /// Run a LAN node agent with a persistent identity.
@@ -328,8 +334,8 @@ async fn main() -> Result<()> {
             tensor_name,
             tensor_id,
         } => send_gguf_tensor(target, data_target, model, tensor_name, tensor_id).await,
-        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence } => {
-            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence).await
+        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256 } => {
+            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256).await
         }
         Command::Node {
             bind,
@@ -1912,6 +1918,7 @@ async fn run_node(
     validate_activation_listener_ports(stage_bind, shard_stage_bind, activation_bind)?;
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
+    let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if let Some(key) = cluster_key.clone() {
         let listener = TcpListener::bind(activation_bind)
             .await
@@ -1921,6 +1928,7 @@ async fn run_node(
         let activation_directory = std::env::var_os("AITP_ACTIVATION_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("aitp-activations"));
+        let activation_book = allocation_book.clone();
         tokio::spawn(async move {
             if let Err(error) = activation_service::serve_activation_listener(
                 listener,
@@ -1930,6 +1938,7 @@ async fn run_node(
                 activation_directory,
                 Duration::from_secs(600),
                 activation::ActivationReplayGuard::default(),
+                activation_book,
             )
             .await
             {
@@ -1939,7 +1948,6 @@ async fn run_node(
         println!("Authenticated inter-worker activation TCP listener active on {activation_bind}");
     }
     let offer_admission = Arc::new(Mutex::new(OfferAdmission::default()));
-    let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if manager.is_some() {
         let key = cluster_key
             .clone()
@@ -2559,12 +2567,17 @@ async fn send_activation(
     receiver_session: String,
     layer_index: u32,
     sequence: u64,
+    allocation_lease: String,
+    coordinator_node: String,
+    model_sha256: String,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     use crate::activation::{ActivationEnvelope, ACTIVATION_ENVELOPE_VERSION, MAX_ACTIVATION_PAYLOAD_BYTES};
     use crate::activation_stream::write_envelope;
 
     let key = auth::cluster_key_from_env()?.context("send-activation requires AITP_CLUSTER_KEY")?;
+    uuid::Uuid::parse_str(&coordinator_node).context("coordinator node must be a UUID")?;
+    uuid::Uuid::parse_str(&allocation_lease).context("allocation lease must be a UUID")?;
     for (label, value) in [
         ("sender node", sender_node.as_str()),
         ("sender process session", sender_session.as_str()),
@@ -2611,6 +2624,9 @@ async fn send_activation(
         receiver_session_id: receiver_session,
         sequence,
         layer_index,
+        allocation_lease_id: allocation_lease,
+        coordinator_node_id: coordinator_node,
+        model_sha256,
         descriptor,
         payload_len: input_meta.len(),
         payload_sha256: expected_digest.clone(),

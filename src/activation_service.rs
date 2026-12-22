@@ -7,7 +7,10 @@ use anyhow::{Context, Result};
 use std::{path::PathBuf, time::Duration};
 use tokio::net::TcpListener;
 
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use crate::{
+    allocation::NodeAllocationBook,
     activation::ActivationReplayGuard,
     activation_receiver::receive_activation_file,
 };
@@ -18,7 +21,7 @@ use crate::{
 /// process. One connection is processed at a time; excess connections remain
 /// in the OS accept queue. Failed peers are logged without stopping the
 /// listener.
-pub async fn serve_activation_listener(
+pub(crate) async fn serve_activation_listener(
     listener: TcpListener,
     key: Vec<u8>,
     receiver_node: String,
@@ -26,6 +29,7 @@ pub async fn serve_activation_listener(
     directory: PathBuf,
     deadline: Duration,
     mut replay: ActivationReplayGuard,
+    allocation_book: Arc<Mutex<NodeAllocationBook>>,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&directory)
         .await
@@ -42,6 +46,7 @@ pub async fn serve_activation_listener(
             &mut replay,
             &destination,
             deadline,
+            Some(allocation_book.clone()),
         )
         .await
         {
@@ -66,7 +71,7 @@ mod tests {
     use tokio::{io::AsyncWriteExt, net::TcpStream};
 
     #[tokio::test]
-    async fn tcp_listener_publishes_authenticated_payload() {
+    async fn tcp_listener_rejects_activation_without_active_allocation() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = std::env::temp_dir()
@@ -81,6 +86,7 @@ mod tests {
                 service_dir,
                 Duration::from_secs(2),
                 ActivationReplayGuard::default(),
+                Arc::new(Mutex::new(NodeAllocationBook::default())),
             )
             .await
         });
@@ -95,6 +101,9 @@ mod tests {
             receiver_session_id: "session-b".into(),
             sequence: 1,
             layer_index: 4,
+            allocation_lease_id: "00000000-0000-4000-8000-000000000001".into(),
+            coordinator_node_id: "coordinator-a".into(),
+            model_sha256: "cd".repeat(32),
             descriptor: TensorDescriptor {
                 tensor_id: 7,
                 name: "hidden".into(),
@@ -112,25 +121,14 @@ mod tests {
 
         let mut sender = TcpStream::connect(address).await.unwrap();
         write_envelope(&mut sender, &envelope).await.unwrap();
-        sender.write_all(payload).await.unwrap();
         sender.shutdown().await.unwrap();
 
-        let mut published = false;
-        for _ in 0..100 {
-            if let Ok(mut entries) = tokio::fs::read_dir(&directory).await {
-                if let Some(entry) = entries.next_entry().await.unwrap() {
-                    let bytes = tokio::fs::read(entry.path()).await.unwrap();
-                    assert_eq!(bytes, payload);
-                    published = true;
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
+        tokio::time::sleep(Duration::from_millis(50)).await;
         service.abort();
         let _ = service.await;
-        assert!(published, "listener did not publish the verified activation");
+        let mut entries = tokio::fs::read_dir(&directory).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
+
 }

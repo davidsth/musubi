@@ -1,3 +1,11 @@
+# v0.28.0 — Allocation-bound activation admission
+
+- Extended the signed activation envelope with allocation lease ID, coordinator node ID, and full-model SHA-256.
+- Worker activation receiver now checks the authenticated envelope against its live `NodeAllocationBook` and rejects inactive/released/expired leases, wrong worker sessions, wrong model digests, and layers outside the assigned half-open range before creating a staging file or reading tensor payload bytes.
+- Node startup shares the same allocation book used by model/shard staging with the activation listener.
+- `send-activation` now requires allocation lease, coordinator identity, and model digest arguments.
+- Existing unbound receiver tests explicitly use the low-level `None` authorization mode; production node service always supplies the live allocation book.
+
 ## v0.27.9 — Add exact allocation-layer authorization primitive
 
 - Added `NodeAllocationBook::authorize_activation_layer`, composing existing coordinator, worker node/session, model digest, lease-expiry, and exact allocation-range checks with a per-activation layer-index membership check.
