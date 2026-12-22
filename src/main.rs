@@ -1912,6 +1912,7 @@ async fn run_node(
     validate_activation_listener_ports(stage_bind, shard_stage_bind, activation_bind)?;
     let socket = UdpSocket::bind(bind).await?;
     let node_id = persistent_node_id()?;
+    let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if let Some(key) = cluster_key.clone() {
         let listener = TcpListener::bind(activation_bind)
             .await
@@ -1930,6 +1931,7 @@ async fn run_node(
                 activation_directory,
                 Duration::from_secs(600),
                 activation::ActivationReplayGuard::default(),
+                allocation_book.clone(),
             )
             .await
             {
@@ -1939,7 +1941,6 @@ async fn run_node(
         println!("Authenticated inter-worker activation TCP listener active on {activation_bind}");
     }
     let offer_admission = Arc::new(Mutex::new(OfferAdmission::default()));
-    let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if manager.is_some() {
         let key = cluster_key
             .clone()
@@ -2559,6 +2560,9 @@ async fn send_activation(
     receiver_session: String,
     layer_index: u32,
     sequence: u64,
+    allocation_lease: String,
+    coordinator_node: String,
+    model_sha256: String,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     use crate::activation::{ActivationEnvelope, ACTIVATION_ENVELOPE_VERSION, MAX_ACTIVATION_PAYLOAD_BYTES};
@@ -2611,6 +2615,9 @@ async fn send_activation(
         receiver_session_id: receiver_session,
         sequence,
         layer_index,
+        allocation_lease_id: allocation_lease,
+        coordinator_node_id: coordinator_node,
+        model_sha256,
         descriptor,
         payload_len: input_meta.len(),
         payload_sha256: expected_digest.clone(),
