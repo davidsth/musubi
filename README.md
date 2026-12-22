@@ -442,3 +442,16 @@ Set `AITP_CLUSTER_KEY` on the sender to the same secret configured on the receiv
 Use the current receiver process-session ID from the manager's live node inventory; a worker restart changes it and invalidates stale destinations. The sender hashes the file before transfer and again while streaming. The receiver authenticates the envelope before staging, then verifies exact length and SHA-256 before publishing. The command has a 10-minute overall deadline and uses a 64 KiB copy buffer. The receiver stores accepted artifacts under `AITP_ACTIVATION_DIR` (default `aitp-activations/`).
 
 This is a transport smoke-test path, not an inference scheduler: it does not establish that a sender owns an allocation lease, does not bind the activation to a verified shard manifest, and does not load or execute the tensor. Only use trusted cluster workers and the shared secret. The TCP activation service remains separate from UDP discovery/control and the fixed 32-byte UDP tensor data plane.
+
+
+### Allocation-bound activation transfers
+
+The `send-activation` command requires the receiver's current allocation lease, its coordinator node ID, and the SHA-256 digest of the complete model. These values are included in the HMAC-signed activation envelope. A managed worker checks the envelope against the same live `NodeAllocationBook` used by GGUF staging before it creates a staging file or reads tensor bytes. Transfers for released/expired leases, stale worker sessions, a different model digest, or layers outside the assigned half-open range are rejected.
+
+Example additional arguments:
+
+```bash
+--allocation-lease 00000000-0000-4000-8000-000000000001 \
+--coordinator-node 00000000-0000-4000-8000-000000000002 \
+--model-sha256 <64-character-lowercase-model-sha256>
+```
