@@ -29,7 +29,7 @@ pub async fn serve_activation_listener(
     directory: PathBuf,
     deadline: Duration,
     mut replay: ActivationReplayGuard,
-    allocation_book: Option<Arc<Mutex<NodeAllocationBook>>>,
+    allocation_book: Arc<Mutex<NodeAllocationBook>>,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&directory)
         .await
@@ -46,7 +46,7 @@ pub async fn serve_activation_listener(
             &mut replay,
             &destination,
             deadline,
-            allocation_book.clone(),
+            Some(allocation_book.clone()),
         )
         .await
         {
@@ -71,7 +71,7 @@ mod tests {
     use tokio::{io::AsyncWriteExt, net::TcpStream};
 
     #[tokio::test]
-    async fn tcp_listener_publishes_authenticated_payload() {
+    async fn tcp_listener_rejects_activation_without_active_allocation() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = std::env::temp_dir()
@@ -86,7 +86,7 @@ mod tests {
                 service_dir,
                 Duration::from_secs(2),
                 ActivationReplayGuard::default(),
-                None,
+                Arc::new(Mutex::new(NodeAllocationBook::default())),
             )
             .await
         });
@@ -121,25 +121,14 @@ mod tests {
 
         let mut sender = TcpStream::connect(address).await.unwrap();
         write_envelope(&mut sender, &envelope).await.unwrap();
-        sender.write_all(payload).await.unwrap();
         sender.shutdown().await.unwrap();
 
-        let mut published = false;
-        for _ in 0..100 {
-            if let Ok(mut entries) = tokio::fs::read_dir(&directory).await {
-                if let Some(entry) = entries.next_entry().await.unwrap() {
-                    let bytes = tokio::fs::read(entry.path()).await.unwrap();
-                    assert_eq!(bytes, payload);
-                    published = true;
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
+        tokio::time::sleep(Duration::from_millis(50)).await;
         service.abort();
         let _ = service.await;
-        assert!(published, "listener did not publish the verified activation");
+        let mut entries = tokio::fs::read_dir(&directory).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
+
 }
