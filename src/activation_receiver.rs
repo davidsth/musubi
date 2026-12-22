@@ -11,6 +11,9 @@ use tokio::{
 };
 
 use crate::activation::{ActivationEnvelope, ActivationReplayGuard};
+use crate::allocation::NodeAllocationBook;
+use tokio::sync::Mutex;
+use std::sync::Arc;
 use crate::activation_stream::{
     read_authenticated_envelope, receive_verified_payload_with_timeout,
 };
@@ -42,6 +45,7 @@ pub async fn receive_activation_file<R>(
     replay: &mut ActivationReplayGuard,
     destination: &Path,
     deadline: Duration,
+    allocation_book: Option<Arc<Mutex<NodeAllocationBook>>>,
 ) -> Result<ActivationEnvelope>
 where
     R: AsyncRead + Unpin,
@@ -62,6 +66,18 @@ where
     .await
     .context("activation metadata admission deadline exceeded")?
     .context("admitting activation metadata")?;
+
+    if let Some(book) = allocation_book {
+        book.lock().await.authorize_activation_layer(
+            &envelope.coordinator_node_id,
+            receiver_node,
+            receiver_session,
+            &envelope.allocation_lease_id,
+            &envelope.model_sha256,
+            envelope.layer_index,
+            tokio::time::Instant::now().into_std(),
+        ).map_err(|reason| anyhow::anyhow!("activation allocation authorization failed: {reason}"))?;
+    }
 
     let parent = destination
         .parent()
@@ -136,6 +152,9 @@ mod tests {
             receiver_session_id: "session-b".into(),
             sequence: 1,
             layer_index: 0,
+            allocation_lease_id: "00000000-0000-4000-8000-000000000001".into(),
+            coordinator_node_id: "coordinator-a".into(),
+            model_sha256: "cd".repeat(32),
             descriptor: TensorDescriptor {
                 tensor_id: 1,
                 name: "hidden".into(),
@@ -173,6 +192,7 @@ mod tests {
             &mut replay,
             &destination,
             Duration::from_secs(2),
+            None,
         )
         .await
         .unwrap();
@@ -242,6 +262,7 @@ mod tests {
             &mut replay,
             &destination,
             Duration::from_millis(10),
+            None,
         )
         .await;
         assert!(result.is_err());
