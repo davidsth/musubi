@@ -129,6 +129,12 @@ enum Command {
         #[arg(long)] receiver_node: String,
         #[arg(long)] receiver_session: String,
         #[arg(long)] layer_index: u32,
+        /// Active allocation lease ID authorizing the receiver layer.
+        #[arg(long)] allocation_lease: String,
+        /// Coordinator node ID that issued the allocation lease.
+        #[arg(long)] coordinator_node: String,
+        /// SHA-256 digest of the complete model being executed.
+        #[arg(long)] model_sha256: String,
         #[arg(long)] sequence: u64,
     },
     /// Run a LAN node agent with a persistent identity.
