@@ -328,8 +328,8 @@ async fn main() -> Result<()> {
             tensor_name,
             tensor_id,
         } => send_gguf_tensor(target, data_target, model, tensor_name, tensor_id).await,
-        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence } => {
-            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence).await
+        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256 } => {
+            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256).await
         }
         Command::Node {
             bind,
@@ -1931,7 +1931,7 @@ async fn run_node(
                 activation_directory,
                 Duration::from_secs(600),
                 activation::ActivationReplayGuard::default(),
-                allocation_book.clone(),
+                Some(allocation_book.clone()),
             )
             .await
             {
@@ -2569,6 +2569,8 @@ async fn send_activation(
     use crate::activation_stream::write_envelope;
 
     let key = auth::cluster_key_from_env()?.context("send-activation requires AITP_CLUSTER_KEY")?;
+    uuid::Uuid::parse_str(&coordinator_node).context("coordinator node must be a UUID")?;
+    uuid::Uuid::parse_str(&allocation_lease).context("allocation lease must be a UUID")?;
     for (label, value) in [
         ("sender node", sender_node.as_str()),
         ("sender process session", sender_session.as_str()),
