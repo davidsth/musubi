@@ -213,6 +213,7 @@ mod tests {
             &mut replay,
             &destination,
             Duration::from_secs(2),
+            None,
         )
         .await
         .is_err());
