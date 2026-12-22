@@ -21,7 +21,7 @@ use crate::{
 /// process. One connection is processed at a time; excess connections remain
 /// in the OS accept queue. Failed peers are logged without stopping the
 /// listener.
-pub async fn serve_activation_listener(
+pub(crate) async fn serve_activation_listener(
     listener: TcpListener,
     key: Vec<u8>,
     receiver_node: String,
