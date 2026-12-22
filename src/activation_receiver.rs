@@ -67,7 +67,7 @@ where
     .context("activation metadata admission deadline exceeded")?
     .context("admitting activation metadata")?;
 
-    if let Some(book) = allocation_book {
+    if let Some(book) = &allocation_book {
         book.lock().await.authorize_activation_layer(
             &envelope.coordinator_node_id,
             receiver_node,
@@ -113,6 +113,20 @@ where
         .await
         .context("syncing activation staging file")?;
     drop(file);
+
+    // Re-check immediately before publication: a lease may expire or be
+    // released while a large activation payload is streaming.
+    if let Some(book) = &allocation_book {
+        book.lock().await.authorize_activation_layer(
+            &envelope.coordinator_node_id,
+            receiver_node,
+            receiver_session,
+            &envelope.allocation_lease_id,
+            &envelope.model_sha256,
+            envelope.layer_index,
+            tokio::time::Instant::now().into_std(),
+        ).map_err(|reason| anyhow::anyhow!("activation allocation expired or was revoked during transfer: {reason}"))?;
+    }
 
     // Do not consume replay state until the complete payload has been verified.
     replay
