@@ -362,3 +362,9 @@
 ## Authenticated activation sender CLI (v0.27.7)
 
 Added `send-activation` to stream a local tensor payload to a worker's authenticated activation TCP listener. The command requires `AITP_CLUSTER_KEY`, explicit sender/receiver node and process-session IDs, a nonzero monotonic sequence, layer index, and a JSON `TensorDescriptor`. It validates that the descriptor byte length matches a regular non-empty input file within the 1 GiB protocol limit, hashes the file before sending, signs the activation envelope, streams in 64 KiB chunks, and hashes the second pass to detect local file changes during transfer. The receiver independently authenticates the envelope and verifies the exact payload length and SHA-256 before publication. This command transfers an artifact only; it does not execute a layer or acknowledge runtime consumption.
+
+
+## v0.28.1
+
+- Fix the digest-failure receiver test to pass the new optional allocation-book argument explicitly.
+- Preserve the test's intended no-allocation helper path; the live TCP service continues to require a shared allocation book.
