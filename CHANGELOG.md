@@ -1,3 +1,9 @@
+# v0.28.2 — Verify successful allocation-authorized activation publication
+
+- Added a positive receiver integration test that creates and authenticates a real allocation lease, then sends a signed activation envelope and payload through the receiver's duplex TCP stream.
+- Verifies the assigned layer is admitted, the exact payload is published, and replay state is recorded only after successful payload verification.
+- Preserves the existing negative test for inactive leases and does not change the activation wire format, UDP header, or runtime execution behavior.
+
 # v0.28.0 — Allocation-bound activation admission
 
 - Extended the signed activation envelope with allocation lease ID, coordinator node ID, and full-model SHA-256.

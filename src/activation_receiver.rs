@@ -236,6 +236,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn valid_allocation_authorizes_verified_activation_publication() {
+        use crate::{
+            allocation::NodeAllocationBook,
+            auth,
+            control::{AllocationPrepare, CONTROL_VERSION},
+        };
+        use std::{sync::Arc, time::Instant};
+        use tokio::sync::Mutex;
+
+        const KEY: [u8; 32] = [9; 32];
+        let coordinator = uuid::Uuid::new_v4().to_string();
+        let receiver = uuid::Uuid::new_v4().to_string();
+        let session = uuid::Uuid::new_v4().to_string();
+        let lease_id = uuid::Uuid::new_v4().to_string();
+        let model_sha256 = "cd".repeat(32);
+        let now_unix = crate::allocation::unix_now().unwrap();
+
+        let mut prepare = AllocationPrepare {
+            version: CONTROL_VERSION,
+            coordinator_node_id: coordinator.clone(),
+            target_node_id: receiver.clone(),
+            target_session_id: session.clone(),
+            lease_id: lease_id.clone(),
+            model_sha256: model_sha256.clone(),
+            first_layer: Some(0),
+            end_layer_exclusive: Some(4),
+            reserved_bytes: 1024,
+            expires_at_unix: now_unix + 120,
+            auth_tag: Vec::new(),
+        };
+        auth::sign_allocation_prepare(&mut prepare, &KEY).unwrap();
+        let mut book = NodeAllocationBook::default();
+        book.prepare(
+            &prepare,
+            &receiver,
+            &session,
+            &KEY,
+            4096,
+            Instant::now(),
+            now_unix,
+        )
+        .unwrap();
+
+        let payload = b"authorized-hidden-state";
+        let mut value = envelope(payload);
+        value.receiver_node_id = receiver.clone();
+        value.receiver_session_id = session.clone();
+        value.coordinator_node_id = coordinator;
+        value.allocation_lease_id = lease_id;
+        value.model_sha256 = model_sha256;
+        value.layer_index = 3;
+        value.sign(&KEY).unwrap();
+
+        let destination = std::env::temp_dir()
+            .join(format!("aitp-activation-authorized-{}.bin", uuid::Uuid::new_v4()));
+        let (mut tx, mut rx) = tokio::io::duplex(4096);
+        let sender = tokio::spawn(async move {
+            write_envelope(&mut tx, &value).await.unwrap();
+            tx.write_all(payload).await.unwrap();
+        });
+        let allocation_book = Arc::new(Mutex::new(book));
+        let mut replay = ActivationReplayGuard::default();
+
+        let received = receive_activation_file(
+            &mut rx,
+            &KEY,
+            &receiver,
+            &session,
+            &mut replay,
+            &destination,
+            Duration::from_secs(2),
+            Some(allocation_book.clone()),
+        )
+        .await
+        .unwrap();
+        sender.await.unwrap();
+
+        assert_eq!(received.layer_index, 3);
+        assert_eq!(fs::read(&destination).await.unwrap(), payload);
+        assert_eq!(replay.tracked_sessions(), 1);
+        assert_eq!(allocation_book.lock().await.lease_count(), 1);
+        fs::remove_file(destination).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn digest_failure_never_publishes_destination() {
         let payload = b"wrong-payload!!!";
         let mut value = envelope(b"expected-payload");
