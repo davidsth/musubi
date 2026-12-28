@@ -1,3 +1,10 @@
+# v0.28.3 — Keep platform validation independent of formatting
+
+- Split pull-request formatting checks from the main-branch formatting/commit job; pull requests no longer receive write permissions for the formatter.
+- Removed the formatting dependency from Ubuntu, Windows, and macOS test/build jobs so formatting failures do not skip compilation and test validation.
+- Pull-request jobs explicitly check out the PR head SHA to avoid testing a stale merge ref.
+- The original UDP data-plane header, activation protocol, and runtime behavior are unchanged.
+
 # v0.28.2 — Verify successful allocation-authorized activation publication
 
 - Added a positive receiver integration test that creates and authenticates a real allocation lease, then sends a signed activation envelope and payload through the receiver's duplex TCP stream.
