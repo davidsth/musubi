@@ -147,18 +147,20 @@ impl ActivationReplayGuard {
             envelope.sender_node_id.clone(),
             envelope.sender_session_id.clone(),
         );
+        if !self.highest_by_sender_session.contains_key(&key)
+            && self.highest_by_sender_session.len() >= Self::MAX_TRACKED_SESSIONS
+        {
+            bail!("activation replay table is full");
+        }
+
         match self.highest_by_sender_session.get_mut(&key) {
             Some(highest) if envelope.sequence > *highest => {
                 *highest = envelope.sequence;
                 Ok(())
             }
             Some(_) => bail!("activation sequence is stale or replayed"),
-            None if self.highest_by_sender_session.len() >= Self::MAX_TRACKED_SESSIONS => {
-                bail!("activation replay table is full")
-            }
             None => {
-                self.highest_by_sender_session
-                    .insert(key, envelope.sequence);
+                self.highest_by_sender_session.insert(key, envelope.sequence);
                 Ok(())
             }
         }
