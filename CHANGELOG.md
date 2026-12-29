@@ -1,3 +1,9 @@
+# v0.28.4 — Fix activation compilation blockers
+
+- Populate the allocation lease ID, coordinator node ID, and model digest in the activation stream test fixture after envelope v2 made these fields mandatory.
+- Check replay-table capacity before taking a mutable entry borrow, avoiding the cross-platform Rust borrow-checker error while retaining fail-closed capacity behavior.
+- No production wire format or transport behavior changed.
+
 # v0.28.3 — Keep platform validation independent of formatting
 
 - Split pull-request formatting checks from the main-branch formatting/commit job; pull requests no longer receive write permissions for the formatter.
