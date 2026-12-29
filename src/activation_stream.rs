@@ -79,6 +79,9 @@ mod tests {
             receiver_session_id: "session-b".into(),
             sequence: 1,
             layer_index: 3,
+            allocation_lease_id: "00000000-0000-4000-8000-000000000001".into(),
+            coordinator_node_id: "coordinator-a".into(),
+            model_sha256: "cd".repeat(32),
             descriptor: TensorDescriptor {
                 tensor_id: 1,
                 name: "hidden".into(),
