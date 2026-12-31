@@ -40,14 +40,20 @@ where
     R: AsyncRead + Unpin,
 {
     let mut prefix = [0_u8; PREFIX_BYTES];
-    reader.read_exact(&mut prefix).await.context("reading activation frame length")?;
+    reader
+        .read_exact(&mut prefix)
+        .await
+        .context("reading activation frame length")?;
     let length = u32::from_be_bytes(prefix) as usize;
     if length == 0 || length > MAX_ACTIVATION_ENVELOPE_BYTES {
         bail!("activation envelope frame length exceeds limit");
     }
 
     let mut bytes = vec![0_u8; length];
-    reader.read_exact(&mut bytes).await.context("reading activation envelope")?;
+    reader
+        .read_exact(&mut bytes)
+        .await
+        .context("reading activation envelope")?;
     let envelope: ActivationEnvelope =
         serde_json::from_slice(&bytes).context("decoding activation envelope")?;
     envelope.validate()?;
@@ -116,9 +122,11 @@ mod tests {
         tx.write_all(&((MAX_ACTIVATION_ENVELOPE_BYTES as u32) + 1).to_be_bytes())
             .await
             .unwrap();
-        assert!(read_authenticated_envelope(&mut rx, &[7; 32], "worker-b", "session-b")
-            .await
-            .is_err());
+        assert!(
+            read_authenticated_envelope(&mut rx, &[7; 32], "worker-b", "session-b")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -126,15 +134,19 @@ mod tests {
         let envelope = signed();
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         write_envelope(&mut tx, &envelope).await.unwrap();
-        assert!(read_authenticated_envelope(&mut rx, &[7; 32], "worker-c", "session-b")
-            .await
-            .is_err());
+        assert!(
+            read_authenticated_envelope(&mut rx, &[7; 32], "worker-c", "session-b")
+                .await
+                .is_err()
+        );
 
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         write_envelope(&mut tx, &envelope).await.unwrap();
-        assert!(read_authenticated_envelope(&mut rx, &[8; 32], "worker-b", "session-b")
-            .await
-            .is_err());
+        assert!(
+            read_authenticated_envelope(&mut rx, &[8; 32], "worker-b", "session-b")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -143,12 +155,13 @@ mod tests {
         tx.write_all(&20_u32.to_be_bytes()).await.unwrap();
         tx.write_all(b"{}").await.unwrap();
         drop(tx);
-        assert!(read_authenticated_envelope(&mut rx, &[7; 32], "worker-b", "session-b")
-            .await
-            .is_err());
+        assert!(
+            read_authenticated_envelope(&mut rx, &[7; 32], "worker-b", "session-b")
+                .await
+                .is_err()
+        );
     }
 }
-
 
 /// Receive one verified payload with a wall-clock deadline. A timeout or any
 /// verification error leaves the staging sink untrusted; callers must discard it.
@@ -224,10 +237,12 @@ where
     if actual != expected_sha256 {
         bail!("activation payload SHA-256 mismatch");
     }
-    staging.flush().await.context("flushing activation staging payload")?;
+    staging
+        .flush()
+        .await
+        .context("flushing activation staging payload")?;
     Ok(())
 }
-
 
 #[cfg(test)]
 mod payload_tests {
@@ -259,9 +274,11 @@ mod payload_tests {
         let digest = format!("{:x}", Sha256::digest(payload));
         let mut reader = Cursor::new(payload);
         let (mut staging, _staged_reader) = tokio::io::duplex(64);
-        assert!(receive_verified_payload(&mut reader, &mut staging, 10, &digest)
-            .await
-            .is_err());
+        assert!(
+            receive_verified_payload(&mut reader, &mut staging, 10, &digest)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -284,8 +301,13 @@ mod payload_tests {
         let payload = b"payload";
         let mut reader = Cursor::new(payload);
         let (mut staging, _staged_reader) = tokio::io::duplex(64);
-        assert!(receive_verified_payload(&mut reader, &mut staging, payload.len() as u64, &"00".repeat(32))
-            .await
-            .is_err());
+        assert!(receive_verified_payload(
+            &mut reader,
+            &mut staging,
+            payload.len() as u64,
+            &"00".repeat(32)
+        )
+        .await
+        .is_err());
     }
 }

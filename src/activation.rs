@@ -71,13 +71,22 @@ impl ActivationEnvelope {
         if self.sequence == 0 {
             bail!("activation sequence must be nonzero");
         }
-        if self.allocation_lease_id.trim().is_empty() || self.allocation_lease_id.len() > MAX_ID_BYTES {
+        if self.allocation_lease_id.trim().is_empty()
+            || self.allocation_lease_id.len() > MAX_ID_BYTES
+        {
             bail!("allocation lease ID must be non-empty and at most {MAX_ID_BYTES} bytes");
         }
-        if self.coordinator_node_id.trim().is_empty() || self.coordinator_node_id.len() > MAX_ID_BYTES {
+        if self.coordinator_node_id.trim().is_empty()
+            || self.coordinator_node_id.len() > MAX_ID_BYTES
+        {
             bail!("coordinator node ID must be non-empty and at most {MAX_ID_BYTES} bytes");
         }
-        if self.model_sha256.len() != 64 || !self.model_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if self.model_sha256.len() != 64
+            || !self
+                .model_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             bail!("model SHA-256 must be 64 lowercase hexadecimal characters");
         }
         self.descriptor.validate()?;
@@ -160,7 +169,8 @@ impl ActivationReplayGuard {
             }
             Some(_) => bail!("activation sequence is stale or replayed"),
             None => {
-                self.highest_by_sender_session.insert(key, envelope.sequence);
+                self.highest_by_sender_session
+                    .insert(key, envelope.sequence);
                 Ok(())
             }
         }

@@ -1,7 +1,7 @@
 pub mod activation;
-pub mod activation_stream;
 pub mod activation_receiver;
 pub mod activation_service;
+pub mod activation_stream;
 mod allocation;
 mod auth;
 mod control;
@@ -121,21 +121,33 @@ enum Command {
     },
     /// Send an authenticated intermediate tensor activation to a worker over TCP.
     SendActivation {
-        #[arg(long)] target: SocketAddr,
-        #[arg(long)] input: PathBuf,
-        #[arg(long)] descriptor: PathBuf,
-        #[arg(long)] sender_node: String,
-        #[arg(long)] sender_session: String,
-        #[arg(long)] receiver_node: String,
-        #[arg(long)] receiver_session: String,
-        #[arg(long)] layer_index: u32,
+        #[arg(long)]
+        target: SocketAddr,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        descriptor: PathBuf,
+        #[arg(long)]
+        sender_node: String,
+        #[arg(long)]
+        sender_session: String,
+        #[arg(long)]
+        receiver_node: String,
+        #[arg(long)]
+        receiver_session: String,
+        #[arg(long)]
+        layer_index: u32,
         /// Active allocation lease ID authorizing the receiver layer.
-        #[arg(long)] allocation_lease: String,
+        #[arg(long)]
+        allocation_lease: String,
         /// Coordinator node ID that issued the allocation lease.
-        #[arg(long)] coordinator_node: String,
+        #[arg(long)]
+        coordinator_node: String,
         /// SHA-256 digest of the complete model being executed.
-        #[arg(long)] model_sha256: String,
-        #[arg(long)] sequence: u64,
+        #[arg(long)]
+        model_sha256: String,
+        #[arg(long)]
+        sequence: u64,
     },
     /// Run a LAN node agent with a persistent identity.
     Node {
@@ -334,8 +346,35 @@ async fn main() -> Result<()> {
             tensor_name,
             tensor_id,
         } => send_gguf_tensor(target, data_target, model, tensor_name, tensor_id).await,
-        Command::SendActivation { target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256 } => {
-            send_activation(target, input, descriptor, sender_node, sender_session, receiver_node, receiver_session, layer_index, sequence, allocation_lease, coordinator_node, model_sha256).await
+        Command::SendActivation {
+            target,
+            input,
+            descriptor,
+            sender_node,
+            sender_session,
+            receiver_node,
+            receiver_session,
+            layer_index,
+            sequence,
+            allocation_lease,
+            coordinator_node,
+            model_sha256,
+        } => {
+            send_activation(
+                target,
+                input,
+                descriptor,
+                sender_node,
+                sender_session,
+                receiver_node,
+                receiver_session,
+                layer_index,
+                sequence,
+                allocation_lease,
+                coordinator_node,
+                model_sha256,
+            )
+            .await
         }
         Command::Node {
             bind,
@@ -1920,9 +1959,9 @@ async fn run_node(
     let node_id = persistent_node_id()?;
     let allocation_book = Arc::new(Mutex::new(allocation::NodeAllocationBook::default()));
     if let Some(key) = cluster_key.clone() {
-        let listener = TcpListener::bind(activation_bind)
-            .await
-            .with_context(|| format!("binding authenticated activation listener {activation_bind}"))?;
+        let listener = TcpListener::bind(activation_bind).await.with_context(|| {
+            format!("binding authenticated activation listener {activation_bind}")
+        })?;
         let activation_node_id = node_id.clone();
         let activation_session_id = session_id.clone();
         let activation_directory = std::env::var_os("AITP_ACTIVATION_DIR")
@@ -2556,7 +2595,6 @@ fn local_hostname() -> String {
         .unwrap_or_else(|_| "aitp-node".to_string())
 }
 
-
 async fn send_activation(
     target: SocketAddr,
     input: PathBuf,
@@ -2571,9 +2609,11 @@ async fn send_activation(
     coordinator_node: String,
     model_sha256: String,
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    use crate::activation::{ActivationEnvelope, ACTIVATION_ENVELOPE_VERSION, MAX_ACTIVATION_PAYLOAD_BYTES};
+    use crate::activation::{
+        ActivationEnvelope, ACTIVATION_ENVELOPE_VERSION, MAX_ACTIVATION_PAYLOAD_BYTES,
+    };
     use crate::activation_stream::write_envelope;
+    use sha2::{Digest, Sha256};
 
     let key = auth::cluster_key_from_env()?.context("send-activation requires AITP_CLUSTER_KEY")?;
     uuid::Uuid::parse_str(&coordinator_node).context("coordinator node must be a UUID")?;
@@ -2587,15 +2627,22 @@ async fn send_activation(
         uuid::Uuid::parse_str(value).with_context(|| format!("{label} must be a UUID"))?;
     }
     let descriptor_meta = fs::symlink_metadata(&descriptor_path).await?;
-    if !descriptor_meta.file_type().is_file() || descriptor_meta.len() == 0 || descriptor_meta.len() > 64 * 1024 {
+    if !descriptor_meta.file_type().is_file()
+        || descriptor_meta.len() == 0
+        || descriptor_meta.len() > 64 * 1024
+    {
         bail!("activation descriptor must be a regular JSON file no larger than 64 KiB");
     }
     let descriptor_bytes = fs::read(&descriptor_path).await?;
-    let descriptor: TensorDescriptor = serde_json::from_slice(&descriptor_bytes).context("decoding tensor descriptor")?;
+    let descriptor: TensorDescriptor =
+        serde_json::from_slice(&descriptor_bytes).context("decoding tensor descriptor")?;
     descriptor.validate()?;
 
     let input_meta = fs::symlink_metadata(&input).await?;
-    if !input_meta.file_type().is_file() || input_meta.len() == 0 || input_meta.len() > MAX_ACTIVATION_PAYLOAD_BYTES {
+    if !input_meta.file_type().is_file()
+        || input_meta.len() == 0
+        || input_meta.len() > MAX_ACTIVATION_PAYLOAD_BYTES
+    {
         bail!("activation input must be a non-empty regular file within the 1 GiB protocol limit");
     }
     if descriptor.byte_len != input_meta.len() {
@@ -2609,7 +2656,9 @@ async fn send_activation(
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let count = file.read(&mut buffer).await?;
-        if count == 0 { break; }
+        if count == 0 {
+            break;
+        }
         hasher.update(&buffer[..count]);
     }
     let expected_digest = format!("{:x}", hasher.finalize());
@@ -2635,15 +2684,25 @@ async fn send_activation(
     envelope.sign(&key)?;
 
     let transfer = async {
-        let mut stream = TcpStream::connect(target).await.context("connecting to activation worker")?;
+        let mut stream = TcpStream::connect(target)
+            .await
+            .context("connecting to activation worker")?;
         write_envelope(&mut stream, &envelope).await?;
         let mut remaining = envelope.payload_len;
         let mut stream_hasher = Sha256::new();
         while remaining > 0 {
             let wanted = usize::try_from(remaining.min(buffer.len() as u64))?;
-            let count = file.read(&mut buffer[..wanted]).await.context("reading activation input during transfer")?;
-            if count == 0 { bail!("activation input was truncated during transfer"); }
-            stream.write_all(&buffer[..count]).await.context("sending activation payload")?;
+            let count = file
+                .read(&mut buffer[..wanted])
+                .await
+                .context("reading activation input during transfer")?;
+            if count == 0 {
+                bail!("activation input was truncated during transfer");
+            }
+            stream
+                .write_all(&buffer[..count])
+                .await
+                .context("sending activation payload")?;
             stream_hasher.update(&buffer[..count]);
             remaining -= count as u64;
         }
@@ -2653,8 +2712,13 @@ async fn send_activation(
         stream.shutdown().await?;
         Ok::<(), anyhow::Error>(())
     };
-    timeout(Duration::from_secs(600), transfer).await.context("activation send deadline exceeded")??;
-    println!("Sent authenticated activation request {} (layer {}, {} bytes) to {}", envelope.request_id, layer_index, envelope.payload_len, target);
+    timeout(Duration::from_secs(600), transfer)
+        .await
+        .context("activation send deadline exceeded")??;
+    println!(
+        "Sent authenticated activation request {} (layer {}, {} bytes) to {}",
+        envelope.request_id, layer_index, envelope.payload_len, target
+    );
     Ok(())
 }
 

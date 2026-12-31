@@ -11,12 +11,12 @@ use tokio::{
 };
 
 use crate::activation::{ActivationEnvelope, ActivationReplayGuard};
-use crate::allocation::NodeAllocationBook;
-use tokio::sync::Mutex;
-use std::sync::Arc;
 use crate::activation_stream::{
     read_authenticated_envelope, receive_verified_payload_with_timeout,
 };
+use crate::allocation::NodeAllocationBook;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 struct StagedFile {
     path: PathBuf,
@@ -68,25 +68,27 @@ where
     .context("admitting activation metadata")?;
 
     if let Some(book) = &allocation_book {
-        book.lock().await.authorize_activation_layer(
-            &envelope.coordinator_node_id,
-            receiver_node,
-            receiver_session,
-            &envelope.allocation_lease_id,
-            &envelope.model_sha256,
-            envelope.layer_index,
-            tokio::time::Instant::now().into_std(),
-        ).map_err(|reason| anyhow::anyhow!("activation allocation authorization failed: {reason}"))?;
+        book.lock()
+            .await
+            .authorize_activation_layer(
+                &envelope.coordinator_node_id,
+                receiver_node,
+                receiver_session,
+                &envelope.allocation_lease_id,
+                &envelope.model_sha256,
+                envelope.layer_index,
+                tokio::time::Instant::now().into_std(),
+            )
+            .map_err(|reason| {
+                anyhow::anyhow!("activation allocation authorization failed: {reason}")
+            })?;
     }
 
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let staged_path = parent.join(format!(
-        ".aitp-activation-{}.part",
-        uuid::Uuid::new_v4()
-    ));
+    let staged_path = parent.join(format!(".aitp-activation-{}.part", uuid::Uuid::new_v4()));
     let mut staged = StagedFile {
         path: staged_path.clone(),
         published: false,
@@ -117,15 +119,22 @@ where
     // Re-check immediately before publication: a lease may expire or be
     // released while a large activation payload is streaming.
     if let Some(book) = &allocation_book {
-        book.lock().await.authorize_activation_layer(
-            &envelope.coordinator_node_id,
-            receiver_node,
-            receiver_session,
-            &envelope.allocation_lease_id,
-            &envelope.model_sha256,
-            envelope.layer_index,
-            tokio::time::Instant::now().into_std(),
-        ).map_err(|reason| anyhow::anyhow!("activation allocation expired or was revoked during transfer: {reason}"))?;
+        book.lock()
+            .await
+            .authorize_activation_layer(
+                &envelope.coordinator_node_id,
+                receiver_node,
+                receiver_session,
+                &envelope.allocation_lease_id,
+                &envelope.model_sha256,
+                envelope.layer_index,
+                tokio::time::Instant::now().into_std(),
+            )
+            .map_err(|reason| {
+                anyhow::anyhow!(
+                    "activation allocation expired or was revoked during transfer: {reason}"
+                )
+            })?;
     }
 
     // Do not consume replay state until the complete payload has been verified.
@@ -190,8 +199,8 @@ mod tests {
     async fn publishes_only_verified_payload_and_rejects_overwrite() {
         let payload = b"activation-bytes";
         let value = envelope(payload);
-        let destination = std::env::temp_dir()
-            .join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
+        let destination =
+            std::env::temp_dir().join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let sender = tokio::spawn(async move {
             write_envelope(&mut tx, &value).await.unwrap();
@@ -289,8 +298,10 @@ mod tests {
         value.layer_index = 3;
         value.sign(&KEY).unwrap();
 
-        let destination = std::env::temp_dir()
-            .join(format!("aitp-activation-authorized-{}.bin", uuid::Uuid::new_v4()));
+        let destination = std::env::temp_dir().join(format!(
+            "aitp-activation-authorized-{}.bin",
+            uuid::Uuid::new_v4()
+        ));
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let sender = tokio::spawn(async move {
             write_envelope(&mut tx, &value).await.unwrap();
@@ -325,8 +336,8 @@ mod tests {
         let payload = b"wrong-payload!!!";
         let mut value = envelope(b"expected-payload");
         value.sign(&[9; 32]).unwrap();
-        let destination = std::env::temp_dir()
-            .join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
+        let destination =
+            std::env::temp_dir().join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let sender = tokio::spawn(async move {
             write_envelope(&mut tx, &value).await.unwrap();
@@ -351,8 +362,8 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_unauthenticated_peer_is_timed_out_before_staging() {
-        let destination = std::env::temp_dir()
-            .join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
+        let destination =
+            std::env::temp_dir().join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
         let (_tx, mut rx) = tokio::io::duplex(64);
         let mut replay = ActivationReplayGuard::default();
         let result = receive_activation_file(
@@ -378,8 +389,8 @@ mod tests {
 
         let payload = b"activation-bytes";
         let value = envelope(payload);
-        let destination = std::env::temp_dir()
-            .join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
+        let destination =
+            std::env::temp_dir().join(format!("aitp-activation-{}.bin", uuid::Uuid::new_v4()));
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let sender = tokio::spawn(async move {
             write_envelope(&mut tx, &value).await.unwrap();
@@ -402,5 +413,4 @@ mod tests {
         assert!(fs::symlink_metadata(&destination).await.is_err());
         assert_eq!(replay.tracked_sessions(), 0);
     }
-
 }
