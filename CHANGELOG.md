@@ -1,3 +1,9 @@
+# v0.28.5 — Apply formatting corrections on repository-owned pull requests
+
+- Added a narrowly scoped formatter job for same-repository pull requests; it checks out the PR head branch, runs `cargo fmt --all`, and commits only Rust formatting changes back to that branch.
+- Fork pull requests remain read-only and do not receive write permissions; their formatting check remains non-mutating.
+- Platform tests/builds remain independent of formatting. No application or wire-protocol behavior changed.
+
 # v0.28.4 — Fix activation compilation blockers
 
 - Populate the allocation lease ID, coordinator node ID, and model digest in the activation stream test fixture after envelope v2 made these fields mandatory.
