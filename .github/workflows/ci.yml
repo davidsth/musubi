@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  # Fork PRs remain read-only: validate their submitted tree without write access.
   format-check:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +21,8 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
+  # Same-repository PRs are formatted first, then checked in this same job.
+  # This avoids checking the stale event SHA in parallel with the formatter push.
   format-apply-pr:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -37,13 +40,15 @@ jobs:
         run: |
           if git diff --quiet -- '*.rs'; then
             echo "Rust sources already formatted."
-            exit 0
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- '*.rs'
+            git commit -m "Apply rustfmt to pull request"
+            git push origin "HEAD:${GITHUB_HEAD_REF}"
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- '*.rs'
-          git commit -m "Apply rustfmt to pull request"
-          git push origin "HEAD:${GITHUB_HEAD_REF}"
+      - name: Verify formatted working tree
+        run: cargo fmt --all -- --check
 
   format-apply:
     if: github.event_name == 'push'
