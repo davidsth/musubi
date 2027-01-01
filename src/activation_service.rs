@@ -7,13 +7,12 @@ use anyhow::{Context, Result};
 use std::{path::PathBuf, time::Duration};
 use tokio::net::TcpListener;
 
+use crate::{
+    activation::ActivationReplayGuard, activation_receiver::receive_activation_file,
+    allocation::NodeAllocationBook,
+};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use crate::{
-    allocation::NodeAllocationBook,
-    activation::ActivationReplayGuard,
-    activation_receiver::receive_activation_file,
-};
 
 /// Serve authenticated activation transfers until the listener is closed.
 ///
@@ -74,8 +73,8 @@ mod tests {
     async fn tcp_listener_rejects_activation_without_active_allocation() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let directory = std::env::temp_dir()
-            .join(format!("aitp-listener-{}", uuid::Uuid::new_v4()));
+        let directory =
+            std::env::temp_dir().join(format!("aitp-listener-{}", uuid::Uuid::new_v4()));
         let service_dir = directory.clone();
         let service = tokio::spawn(async move {
             serve_activation_listener(
@@ -130,5 +129,4 @@ mod tests {
         assert!(entries.next_entry().await.unwrap().is_none());
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
-
 }

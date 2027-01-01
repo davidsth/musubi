@@ -1,90 +1,48 @@
+# Changelog
+
+# v0.28.6 — Verify formatting after applying it to same-repository PRs
+
+- Removed the parallel stale-SHA formatting check for same-repository pull requests. The formatter now applies rustfmt, commits only changed Rust files, and runs a formatting check in the same job.
+- Retained a read-only formatting check for fork pull requests; fork workflows receive no contents-write permission.
+- Kept Ubuntu, Windows, and macOS test/release-build jobs independent of formatting.
+- Corrects the race observed in run #163, where the formatter updated the branch but the parallel check still examined the original unformatted event SHA.
+
+# v0.28.5 — Apply formatting corrections on repository-owned pull requests
+
+- Added a narrowly scoped formatter job for same-repository pull requests; it checks out the PR head branch, runs cargo fmt --all, and commits only Rust formatting changes back to that branch.
+- Fork pull requests remain read-only and do not receive write permissions; their formatting check remains non-mutating.
+- Platform tests/builds remain independent of formatting. No application or wire-protocol behavior changed.
+
+# v0.28.4 — Fix activation compilation blockers
+
+- Populate the allocation lease ID, coordinator node ID, and model digest in the activation stream test fixture after envelope v2 made these fields mandatory.
+- Check replay-table capacity before taking a mutable entry borrow, avoiding the cross-platform Rust borrow-checker error while retaining fail-closed capacity behavior.
+- No production wire format or transport behavior changed.
+
+# v0.28.3 — Keep platform validation independent of formatting
+
+- Split pull-request formatting checks from the main-branch formatting/commit job; pull requests no longer receive write permissions for the formatter.
+- Removed the formatting dependency from Ubuntu, Windows, and macOS test/build jobs so formatting failures do not skip compilation and test validation.
+- Pull-request jobs explicitly check out the PR head SHA to avoid testing a stale merge ref.
+- The original UDP data-plane header, activation protocol, and runtime behavior are unchanged.
+
 # v0.28.2 — Verify successful allocation-authorized activation publication
 
 - Added a positive receiver integration test that creates and authenticates a real allocation lease, then sends a signed activation envelope and payload through the receiver's duplex TCP stream.
-- Verifies the assigned layer is admitted, the exact payload is published, and replay state is recorded only after successful payload verification.
-- Preserves the existing negative test for inactive leases and does not change the activation wire format, UDP header, or runtime execution behavior.
+- Verifies the assigned layer, exact published payload bytes, and replay-state advancement.
+- No production wire format or transport behavior changed.
 
-# v0.28.0 — Allocation-bound activation admission
+# v0.28.1 — Fix allocation-aware activation receiver test call site
 
-- Extended the signed activation envelope with allocation lease ID, coordinator node ID, and full-model SHA-256.
-- Worker activation receiver now checks the authenticated envelope against its live `NodeAllocationBook` and rejects inactive/released/expired leases, wrong worker sessions, wrong model digests, and layers outside the assigned half-open range before creating a staging file or reading tensor payload bytes.
-- Node startup shares the same allocation book used by model/shard staging with the activation listener.
-- `send-activation` now requires allocation lease, coordinator identity, and model digest arguments.
-- Existing unbound receiver tests explicitly use the low-level `None` authorization mode; production node service always supplies the live allocation book.
+- Updated the digest-failure test to pass None explicitly to the receiver's optional allocation-book argument.
+- Preserves independent digest-failure coverage without allocation authorization.
 
-## v0.27.9 — Add exact allocation-layer authorization primitive
+# v0.28.0 — Bind activation admission to live allocation leases
 
-- Added `NodeAllocationBook::authorize_activation_layer`, composing existing coordinator, worker node/session, model digest, lease-expiry, and exact allocation-range checks with a per-activation layer-index membership check.
-- Added tests covering every in-range layer, the exclusive upper bound, wrong coordinator, wrong worker session, wrong model digest, and expired lease.
-- This is an authorization primitive only; the current activation envelope and TCP listener are not yet wired to carry or enforce a lease ID. No claim of end-to-end allocation-bound activation admission is made.
-- Existing control-plane messages and the fixed 32-byte UDP tensor data-plane header are unchanged.
-
-## v0.27.8 — Restore CI for stacked activation branches
-
-- Aligned the activation feature branch workflow with the corrected main-branch workflow: pull-request validation is no longer restricted to PRs targeting `main`.
-- Restored least-privilege workflow defaults (`contents: read`), retaining write permission only for the formatter job that commits formatting on direct pushes to main.
-- Keeps Ubuntu, Windows, and macOS test/release-build jobs gated on formatting.
-- This repairs workflow configuration only; it does not claim that Rust compilation or tests have passed.
-
-## v0.27.6 — Start the activation listener with the node agent
-
-- Wired the authenticated inter-worker activation TCP listener into normal `node` startup whenever `AITP_CLUSTER_KEY` is configured.
-- Binds the listener to the node's persistent identity and the current process-session UUID, using the same cluster secret as the other authenticated worker services.
-- Adds `--activation-bind` (default `0.0.0.0:9006`) and `AITP_ACTIVATION_DIR` (default `./aitp-activations`) configuration.
-- Keeps activation TCP separate from UDP discovery/control and the fixed 32-byte tensor data plane; no listener is started without the shared key.
-- Listener remains sequential and applies a 10-minute transfer deadline; it stores verified artifacts but does not execute model code.
-
-## v0.27.5 — Add bounded TCP activation worker listener
-
-- Added a real Tokio TCP listener that admits authenticated activation envelopes and delegates payload verification/publication to the existing receiver.
-- Processes one connection at a time, bounding active transfer resource use; per-connection metadata and payload deadlines remain enforced.
-- Rejects failed peers without terminating the listener and publishes successful transfers under generated, non-user-controlled filenames.
-- Added a loopback TCP integration test covering authenticated framing, streamed payload verification, and disk publication.
-- Listener is a library service, not yet exposed as a CLI command or wired to transformer execution. Existing UDP formats remain unchanged.
-
-## v0.27.4 — Bound activation metadata admission
-
-- Apply a wall-clock timeout to reading and authenticating the length-prefixed activation envelope, closing the slowloris gap before payload reception begins.
-- Treat destination metadata lookup errors other than NotFound as failures instead of proceeding after an indeterminate path check.
-- Make successful hard-link publication the explicit commit point; staging-link cleanup is best-effort after publication so cleanup failure cannot be reported as a failed transfer after the destination is already visible.
-- Added a stalled unauthenticated-peer regression test asserting no destination or replay state is created.
-
-## v0.27.3 — Add safe activation-file receiver
-
-- Added an authenticated activation receiver that streams to a unique create-new staging file, enforces the existing deadline and SHA-256 checks, syncs the file, then accepts the replay sequence.
-- Publishes verified bytes with same-filesystem hard-link semantics, which fails rather than overwriting an existing destination; temporary files are removed on errors and future cancellation.
-- Added tests for successful publication, overwrite rejection, and digest-failure non-publication.
-- The receiver is a reusable library entry point, not yet wired to a long-running worker listener or model execution service.
-
-# Changelog
-
-## v0.27.2 — Add activation payload transfer deadline
-
-- Added a deadline-bounded wrapper around the fixed-buffer activation payload receiver so stalled peers cannot hold a transfer task indefinitely.
-- Timeout and verification failures leave the caller-provided staging sink untrusted; callers must discard it and must not publish it.
-- Added an async regression test for a peer that sends no payload bytes.
-- The underlying receiver remains caller-composed with socket admission, cancellation, temporary-file cleanup, and replay-guard application; this change does not claim a complete listener or distributed inference.
-
-
-
-## v0.27.1 — Stream and verify activation payload bytes
-
-- Added bounded asynchronous payload copying with a fixed 64 KiB scratch buffer and incremental SHA-256.
-- Enforces the declared payload length and canonical lowercase digest; rejects truncation and digest mismatch.
-- Writes only to a caller-supplied staging sink. Callers must publish the staged artifact only after successful verification; bytes beyond the declared payload remain unread.
-- Added loopback tests for multi-buffer payloads, exact-length framing, truncation, and digest mismatch.
-- Does not yet provide a socket listener, filesystem publication policy, timeout orchestration, or model execution.
-
-
-## v0.27.0 — Add bounded activation envelope framing
-
-- Added a four-byte big-endian length-prefixed JSON codec for activation metadata on the separate worker-to-worker TCP stream.
-- Rejects zero-length and over-limit frames before allocating the metadata buffer.
-- Receiver authenticates the HMAC and verifies the exact destination node and process session before returning metadata to the caller; payload bytes remain unread until these checks succeed.
-- Added async loopback tests for valid round-trip, oversized prefix, truncated metadata, wrong key, and wrong recipient.
-- Does not yet stream or publish activation payloads, implement socket listeners, or execute model layers. Existing UDP control/data protocols remain unchanged.
-
-# Changelog
+- Versioned the activation envelope as v2 and signed the allocation lease ID, coordinator node ID, and full-model SHA-256.
+- Bound receiver admission to the worker's live allocation book, coordinator, worker process session, model digest, and assigned half-open layer range.
+- Revalidated the lease after payload verification and immediately before publication.
+- No arbitrary remote execution or change to the fixed 32-byte UDP tensor header.
 
 ## v0.26.0 — Bound activation replay state
 
@@ -363,14 +321,3 @@
 - Added idempotent checks for already-staged matching artifacts and tests for request authentication, lease/manifest tampering, expired leases, and exact reservation checks.
 - Bulk shard transfers use bounded TCP streaming with a 1 MiB buffer and idle timeouts. No inference runtime or remote code execution was added.
 - No change to UDP control protocol v9 or the fixed 32-byte tensor data-plane header.
-
-
-## Authenticated activation sender CLI (v0.27.7)
-
-Added `send-activation` to stream a local tensor payload to a worker's authenticated activation TCP listener. The command requires `AITP_CLUSTER_KEY`, explicit sender/receiver node and process-session IDs, a nonzero monotonic sequence, layer index, and a JSON `TensorDescriptor`. It validates that the descriptor byte length matches a regular non-empty input file within the 1 GiB protocol limit, hashes the file before sending, signs the activation envelope, streams in 64 KiB chunks, and hashes the second pass to detect local file changes during transfer. The receiver independently authenticates the envelope and verifies the exact payload length and SHA-256 before publication. This command transfers an artifact only; it does not execute a layer or acknowledge runtime consumption.
-
-
-## v0.28.1
-
-- Fix the digest-failure receiver test to pass the new optional allocation-book argument explicitly.
-- Preserve the test's intended no-allocation helper path; the live TCP service continues to require a shared allocation book.

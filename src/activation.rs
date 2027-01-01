@@ -71,13 +71,22 @@ impl ActivationEnvelope {
         if self.sequence == 0 {
             bail!("activation sequence must be nonzero");
         }
-        if self.allocation_lease_id.trim().is_empty() || self.allocation_lease_id.len() > MAX_ID_BYTES {
+        if self.allocation_lease_id.trim().is_empty()
+            || self.allocation_lease_id.len() > MAX_ID_BYTES
+        {
             bail!("allocation lease ID must be non-empty and at most {MAX_ID_BYTES} bytes");
         }
-        if self.coordinator_node_id.trim().is_empty() || self.coordinator_node_id.len() > MAX_ID_BYTES {
+        if self.coordinator_node_id.trim().is_empty()
+            || self.coordinator_node_id.len() > MAX_ID_BYTES
+        {
             bail!("coordinator node ID must be non-empty and at most {MAX_ID_BYTES} bytes");
         }
-        if self.model_sha256.len() != 64 || !self.model_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if self.model_sha256.len() != 64
+            || !self
+                .model_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             bail!("model SHA-256 must be 64 lowercase hexadecimal characters");
         }
         self.descriptor.validate()?;
@@ -147,15 +156,18 @@ impl ActivationReplayGuard {
             envelope.sender_node_id.clone(),
             envelope.sender_session_id.clone(),
         );
+        if !self.highest_by_sender_session.contains_key(&key)
+            && self.highest_by_sender_session.len() >= Self::MAX_TRACKED_SESSIONS
+        {
+            bail!("activation replay table is full");
+        }
+
         match self.highest_by_sender_session.get_mut(&key) {
             Some(highest) if envelope.sequence > *highest => {
                 *highest = envelope.sequence;
                 Ok(())
             }
             Some(_) => bail!("activation sequence is stale or replayed"),
-            None if self.highest_by_sender_session.len() >= Self::MAX_TRACKED_SESSIONS => {
-                bail!("activation replay table is full")
-            }
             None => {
                 self.highest_by_sender_session
                     .insert(key, envelope.sequence);
