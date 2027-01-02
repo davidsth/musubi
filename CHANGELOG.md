@@ -1,5 +1,12 @@
 # Changelog
 
+# v0.28.7 — Reject activation publication after lease revocation
+
+- Added a streamed-transfer regression test that revokes a valid allocation after authenticated metadata admission and staging-file creation but before payload completion.
+- Verifies the post-transfer lease recheck rejects publication, leaves replay state unchanged, and cleans the private staging file.
+- No production transport or wire-format behavior changed.
+
+
 # v0.28.6 — Verify formatting after applying it to same-repository PRs
 
 - Removed the parallel stale-SHA formatting check for same-repository pull requests. The formatter now applies rustfmt, commits only changed Rust files, and runs a formatting check in the same job.
