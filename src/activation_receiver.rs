@@ -415,7 +415,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 #[path = "activation_revocation_tests.rs"]
 mod revocation_tests;

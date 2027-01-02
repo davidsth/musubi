@@ -1,7 +1,4 @@
 //! Regression coverage for leases revoked while an activation payload is in flight.
-use std::{sync::Arc, time::{Duration, Instant}};
-use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, sync::Mutex};
 use crate::{
     activation::{ActivationEnvelope, ActivationReplayGuard, ACTIVATION_ENVELOPE_VERSION},
     activation_receiver::receive_activation_file,
@@ -11,6 +8,12 @@ use crate::{
     control::{AllocationPrepare, AllocationRelease, CONTROL_VERSION},
     tensor::{TensorDType, TensorDescriptor, TensorEncoding, TensorLayout},
 };
+use sha2::{Digest, Sha256};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{io::AsyncWriteExt, sync::Mutex};
 
 #[tokio::test]
 async fn revoked_lease_during_payload_transfer_prevents_publication() {
@@ -37,8 +40,16 @@ async fn revoked_lease_during_payload_transfer_prevents_publication() {
     };
     auth::sign_allocation_prepare(&mut prepare, &KEY).unwrap();
     let mut book = NodeAllocationBook::default();
-    book.prepare(&prepare, &receiver, &session, &KEY, 4096, Instant::now(), now_unix)
-        .unwrap();
+    book.prepare(
+        &prepare,
+        &receiver,
+        &session,
+        &KEY,
+        4096,
+        Instant::now(),
+        now_unix,
+    )
+    .unwrap();
     let allocation_book = Arc::new(Mutex::new(book));
 
     let payload = b"activation-revoked-mid-transfer";
@@ -78,9 +89,16 @@ async fn revoked_lease_during_payload_transfer_prevents_publication() {
     let receiver_task = tokio::spawn(async move {
         let mut replay = ActivationReplayGuard::default();
         let result = receive_activation_file(
-            &mut rx, &KEY, &receiver, &session, &mut replay, &service_destination,
-            Duration::from_secs(3), Some(service_book),
-        ).await;
+            &mut rx,
+            &KEY,
+            &receiver,
+            &session,
+            &mut replay,
+            &service_destination,
+            Duration::from_secs(3),
+            Some(service_book),
+        )
+        .await;
         (result, replay.tracked_sessions())
     });
 
@@ -94,7 +112,9 @@ async fn revoked_lease_during_payload_transfer_prevents_publication() {
             }
             tokio::task::yield_now().await;
         }
-    }).await.expect("receiver never entered payload staging");
+    })
+    .await
+    .expect("receiver never entered payload staging");
 
     let mut release = AllocationRelease {
         version: CONTROL_VERSION,
@@ -105,22 +125,35 @@ async fn revoked_lease_during_payload_transfer_prevents_publication() {
         auth_tag: Vec::new(),
     };
     auth::sign_allocation_release(&mut release, &KEY).unwrap();
-    allocation_book.lock().await.release(
-        &release,
-        &envelope.receiver_node_id,
-        &envelope.receiver_session_id,
-        &KEY,
-        Instant::now(),
-    ).unwrap();
+    allocation_book
+        .lock()
+        .await
+        .release(
+            &release,
+            &envelope.receiver_node_id,
+            &envelope.receiver_session_id,
+            &KEY,
+            Instant::now(),
+        )
+        .unwrap();
 
     tx.write_all(payload).await.unwrap();
     tx.shutdown().await.unwrap();
     let (result, replay_count) = receiver_task.await.unwrap();
-    assert!(result.is_err(), "revoked allocation must reject publication");
-    assert_eq!(replay_count, 0, "rejected activation must not consume replay state");
+    assert!(
+        result.is_err(),
+        "revoked allocation must reject publication"
+    );
+    assert_eq!(
+        replay_count, 0,
+        "rejected activation must not consume replay state"
+    );
     assert!(tokio::fs::symlink_metadata(&destination).await.is_err());
     let mut entries = tokio::fs::read_dir(&directory).await.unwrap();
-    assert!(entries.next_entry().await.unwrap().is_none(), "staging file must be cleaned");
+    assert!(
+        entries.next_entry().await.unwrap().is_none(),
+        "staging file must be cleaned"
+    );
     tokio::fs::remove_dir_all(directory).await.unwrap();
 }
 
