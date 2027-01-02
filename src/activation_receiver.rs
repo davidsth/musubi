@@ -414,3 +414,8 @@ mod tests {
         assert_eq!(replay.tracked_sessions(), 0);
     }
 }
+
+
+#[cfg(test)]
+#[path = "activation_revocation_tests.rs"]
+mod revocation_tests;
